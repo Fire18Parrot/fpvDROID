@@ -20,6 +20,12 @@ and more HDZero modes. [What changed since kepyur](#what-changed-since-kepyur) l
 The app accepts an adapter that reports Realtek's own USB ID for the chip (`0bda:b812`), as the Comfast does, or
 one of TP-Link's Archer T4U v3, T3U and T3U Plus. The two T3U models are untested so far. Reports are welcome.
 
+An RTL8812EU adapter (`0bda:a81a`, sold as RTL8822E) also works, with limits worth knowing before you buy: it is
+USB 2 only, so video streams at its fastest continuous rate, 5 MS/s — a ±2.5 MHz slice of the 20 MHz channel,
+enough for a picture but not for the whole band. It cannot scan, sweep the spectrum, or watch HDZero (those
+stream at the full 40 MS/s): pick a standard channel on the Channel tab and watch it. The web version works the
+same way, and lists the standard channels under Settings.
+
 fpvDROID has been tested on a Pixel 8 Pro, a Pixel 7a and an LG G7+. The adapter takes the phone's USB-C port, so the
 phone cannot charge by cable while you watch.
 

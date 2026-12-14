@@ -5,7 +5,11 @@ import { BUILD } from './build.js';
 const $ = (id) => document.getElementById(id);
 const DEBUG = new URLSearchParams(location.search).has('debug');
 const ADAPTERS = [0x0115, 0x012d, 0x0138].map((productId) => ({ vendorId: 0x2357, productId })) // T4U v3, T3U, T3U Plus
-  .concat({ vendorId: 0x0bda, productId: 0xb812 }); // 8812BU
+  .concat({ vendorId: 0x0bda, productId: 0xb812 }, { vendorId: 0x0bda, productId: 0xa81a }); // 8812BU, 8812EU
+// The adapter this page opened. The RTL8812EU (0bda:a81a) is USB 2 only: it streams at its fastest
+// continuous rate (5 MS/s) and cannot scan, so the page gives it a standard-channel picker instead.
+let adapter = null;
+const isEu = (a) => a && a.vendorId === 0x0bda && a.productId === 0xa81a;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const now = () => performance.timeOrigin + performance.now(); // epoch ms, the clock the wasm side stamps with
 
@@ -162,18 +166,18 @@ function waitForAdapter(ms) {
 
 async function connect(fromClick) {
   try {
-    if (!(await pairedAdapters()).length) {
+    const paired = await pairedAdapters();
+    let chosen = paired.length ? paired[0] : null;
+    if (!chosen) {
       if (!fromClick) return;
-      try {
-        await navigator.usb.requestDevice({ filters: ADAPTERS });
-      } catch (e) {
-        if (e.name === 'NotFoundError') {
-          phase = 'start';
-          return card('No adapter chosen. Plug in the adapter and click Connect.', { connect: true });
-        }
+      try { chosen = await navigator.usb.requestDevice({ filters: ADAPTERS }); }
+      catch (e) {
+        if (e.name === 'NotFoundError') { phase = 'start';
+          return card('No adapter chosen. Plug in the adapter and click Connect.', { connect: true }); }
         throw e;
       }
     }
+    adapter = { vendorId: chosen.vendorId, productId: chosen.productId };
     phase = 'connecting';
     card('Starting the receiver…', { busy: true });
     progress($('card-progress'), 0.1, '');
@@ -194,7 +198,7 @@ async function connect(fromClick) {
     switching = false;
     card('Starting the radio…', { busy: true });
     progress($('card-progress'), 0.45, '');
-    const op = await cmd('open');
+    const op = await cmd(`open ${adapter.vendorId.toString(16)} ${adapter.productId.toString(16)}`);
     if (!op.ok) {
       const access = /access|claim|busy|LIBUSB_ERROR|permission|denied/i.test(op.text);
       return fail(access
@@ -202,9 +206,23 @@ async function connect(fromClick) {
         : `Could not start the adapter: ${op.text}`, { guide: access });
     }
     if (op.text === 'USB 2') {
+      if (isEu(adapter)) {
+        // The 8812EU streams at its fastest continuous rate (5 MS/s): watch mode, no scan.
+        $('scan').disabled = true;
+        $('scan').title = 'Scanning needs a USB 3 adapter';
+        $('pilots-note').textContent = 'The RTL8812EU is USB 2 only: it streams at 5 MS/s and cannot scan. Pick a standard channel below.';
+        const mhz = store.get('lastMhz', 0);
+        setPhase('watching');
+        if (mhz > 0) cmd(`watch ${mhz}`);
+        else openDialog('settings');
+        return;
+      }
       await cmd('close');
       return fail('The adapter is running at USB 2, which is too slow. Unplug it and plug it into a USB 3 port (usually blue).');
     }
+    $('scan').disabled = false;
+    $('scan').title = '';
+    $('pilots-note').textContent = 'Scans 5.36–5.95 GHz (bands A, B, E, F, R and L) for analog video, about 3 s.';
     startScan('card', store.get('lastMhz', 0));
   } catch (e) {
     switching = false;
@@ -213,6 +231,10 @@ async function connect(fromClick) {
 }
 
 function startScan(from, preferMhz = 0) {
+  if (isEu(adapter)) {
+    $('pilots-note').textContent = 'The RTL8812EU is USB 2 only: it streams at 5 MS/s and cannot scan. Pick a standard channel below.';
+    return;
+  }
   scanFrom = from;
   if (from === 'card') {
     phase = 'scanning';
@@ -274,6 +296,7 @@ function onStatus(e) {
     $('osd-lat').textContent = latencyMs == null ? '– ms' : `${Math.round(latencyMs)} ms`;
   }
   renderPilots(s);
+  renderChannels(s);
   prevMode = s.mode;
 }
 
@@ -297,6 +320,21 @@ $('pilots').addEventListener('click', (e) => {
   const row = e.target.closest('.row');
   if (row) cmd(`watch ${row.dataset.mhz}`);
 });
+function renderChannels(s) {
+  if ($('settings').hidden) return;
+  const list = $('channels');
+  const rows = Object.entries(CHANNELS).flatMap(([band, chs]) =>
+    chs.map((mhz, i) => {
+      const on = !!(s && s.mode === 'watch' && Math.abs(mhz * 1e6 - s.watch_hz) < 2e6);
+      return `<div class="row${on ? ' on' : ''}" data-mhz="${mhz}"><b>${band}${i + 1}</b>` +
+        `<span>${mhz} MHz</span><span><span class="dim">SNR</span> –</span><span class="tag">${on ? 'Watching' : ''}</span></div>`;
+    })).join('');
+  if (list.dataset.html !== rows) { list.innerHTML = rows; list.dataset.html = rows; }
+}
+$('channels').addEventListener('click', (e) => {
+  const row = e.target.closest('.row');
+  if (row) cmd(`watch ${row.dataset.mhz}`);
+});
 $('scan').onclick = () => startScan('settings');
 $('rescan').onclick = () => startScan('card');
 $('connect').onclick = () => connect(true);
@@ -304,7 +342,10 @@ $('connect').onclick = () => connect(true);
 // ---- dialogs ----
 function openDialog(id) {
   $(id).hidden = false;
-  if (id === 'settings' && last) renderPilots(last);
+  if (id === 'settings') {
+    if (last) renderPilots(last);
+    renderChannels(last);
+  }
 }
 function closeDialogs() {
   $('settings').hidden = true;

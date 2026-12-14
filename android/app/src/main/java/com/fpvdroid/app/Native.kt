@@ -10,8 +10,8 @@ interface Engine {
     fun init(logPath: String)
     /** USB 2 -> 3 switch on this fd: "requested" means the adapter is re-enumerating now. */
     fun usb3Switch(fd: Int): String
-    /** Blocking (~5 s). Returns "" on success, else a message. */
-    fun open(fd: Int): String
+    /** Blocking (~5 s). Returns "" on success, else a message. [vid]/[pid] are the adapter's USB ids. */
+    fun open(fd: Int, vid: Int, pid: Int): String
     fun close()
     fun superspeed(): Boolean
     /**
@@ -137,7 +137,7 @@ object Native : Engine {
 
     external override fun init(logPath: String)
     external override fun usb3Switch(fd: Int): String
-    external override fun open(fd: Int): String
+    external override fun open(fd: Int, vid: Int, pid: Int): String
     external override fun close()
     external override fun superspeed(): Boolean
     external override fun scan(preferHz: Double, hdzero: Boolean)

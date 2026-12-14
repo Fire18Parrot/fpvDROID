@@ -164,9 +164,10 @@ class UsbLink(context: Context, private val engine: Engine, private val events: 
     }
 
     // ---------------------------------------------------------------------------------------- connecting
-    private fun ours(d: UsbDevice) = // T4U v3, T3U, T3U Plus; Realtek's own 8812BU id
+    private fun ours(d: UsbDevice) = // T4U v3, T3U, T3U Plus; Realtek's own 8812BU id; Realtek 8812EU (RTL8822E)
         (d.vendorId == 0x2357 && d.productId in setOf(0x0115, 0x012d, 0x0138)) ||
-            (d.vendorId == 0x0bda && d.productId == 0xb812)
+            (d.vendorId == 0x0bda && d.productId == 0xb812) ||
+            (d.vendorId == 0x0bda && d.productId == 0xa81a)
 
     private fun set(s: State, msg: String = "", why: String = "") {
         if (s == state && msg == message && why == cause) return
@@ -267,13 +268,16 @@ class UsbLink(context: Context, private val engine: Engine, private val events: 
                 return@execute
             }
             holder = me   // from here on the native radio is ours to close
-            val err = engine.open(fd)
+            val err = engine.open(fd, d.vendorId, d.productId)
             val fast = err.isEmpty() && engine.superspeed()
+            // The 8812EU is USB 2 only: it streams analog video at its fastest continuous rate (5 MS/s) instead
+            // of refusing the link the way a USB 2 8812BU does. Scanning and HDZero stay unavailable to it.
+            val eu = d.vendorId == 0x0bda && d.productId == 0xa81a
             ui.post {
                 if (gen != generation) return@post   // unplugged meanwhile: the close queued behind us tidies up
                 when {
                     err.isNotEmpty() -> failLater("The radio didn't start.", err)
-                    !fast -> set(State.USB2)
+                    !fast && !eu -> set(State.USB2)
                     else -> {
                         // failures is not forgotten yet: a radio that opens and then never streams is still failing
                         lastBanks = -1

@@ -20,6 +20,7 @@
 #include "log.h"
 #include "radio.h"
 #include "screen.h"
+#include "session.h"
 #include "test_card.h"
 #include "usbmode.h"
 #include "video.h"
@@ -165,12 +166,17 @@ JNIEXPORT jstring JNICALL Java_com_fpvdroid_app_Native_usb3Switch(JNIEnv *env, j
   return env->NewStringUTF(out.c_str());
 }
 
-JNIEXPORT jstring JNICALL Java_com_fpvdroid_app_Native_open(JNIEnv *env, jclass, jint fd) {
+JNIEXPORT jstring JNICALL Java_com_fpvdroid_app_Native_open(JNIEnv *env, jclass, jint fd, jint vid, jint pid) {
   std::lock_guard<std::mutex> l(g_api);
   try {
+    const uint16_t rp = wsdr::realtek_pid(static_cast<uint16_t>(vid), static_cast<uint16_t>(pid));
+    if (!rp) {
+      KP_LOGE("open failed: unknown adapter (usb %04x:%04x)", vid, pid);
+      return env->NewStringUTF("unknown adapter");
+    }
     g_radio->close();  // open() would; before the environment changes, so that none of its threads is reading it
     apply_env();
-    g_radio->open(fd);
+    g_radio->open(fd, rp);
     return env->NewStringUTF("");
   } catch (const std::exception &e) {
     KP_LOGE("open failed: %s", e.what());

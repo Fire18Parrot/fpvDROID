@@ -15,6 +15,12 @@ Smooth lines, two-antenna diversity, tuning beside the channel and the sturdier 
 The TP-Link Archer T3U (`2357:012d`) and T3U Plus (`2357:0138`) carry the same chip and should work the same
 way, but are untested so far: reports welcome.
 
+An RTL8812EU adapter (`0bda:a81a`, a.k.a. RTL8822E) is also accepted, on USB 2: it streams analog watch at
+5 MS/s, its fastest continuous rate (`Radio::begin_watch()` clamps the requested rate to the adapter's floor,
+`_min_rate_sel`), a ±2.5 MHz slice of the 20 MHz channel. Scans, sweeps and HDZero watches stream at the
+hardcoded 40 MS/s (`kFs` in `radio.h`) and would stall the USB 2 link, so they are gated off for the EU at the
+UI layer (`MainActivity`, `UsbLink`, and the web page): the EU picks a standard channel and watches it.
+
 CI (`.github/workflows/android.yml`) puts two kinds of APK on the releases page, both release builds signed with
 the project's key ([Releases](#releases)): a release for each version, and the rolling **main** pre-release (tag
 `main-latest`), rebuilt on every push to `main`. A locally built fpvDROID is signed with your own debug key: to

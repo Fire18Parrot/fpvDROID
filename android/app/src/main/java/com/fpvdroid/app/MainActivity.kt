@@ -356,7 +356,14 @@ class MainActivity : Activity(), MenuView.Listener, UsbLink.Events {
         if (hz <= 0) return
         noVideoFound = false
         scanOnReturn = false   // a channel has been chosen since: no scan is owed any more
-        engine.watch(hz, fresh, settings.hdzero)
+        var hdz = settings.hdzero
+        if (hdz && !engine.superspeed()) {
+            // HDZero watch streams 40 MS/s; a USB 2-only adapter cannot feed it, so watch analog instead.
+            hdz = false
+            settings.hdzero = false
+            engine.log("HDZero watch needs a USB 3 adapter; watching analog instead")
+        }
+        engine.watch(hz, fresh, hdz)
         mode = Mode.WATCH
     }
 
@@ -370,6 +377,10 @@ class MainActivity : Activity(), MenuView.Listener, UsbLink.Events {
     /** The Spectrum tab's sweep, over the span of the channels it shows. */
     private fun startSweep() {
         if (link.state != UsbLink.State.RUNNING || testRunning) return
+        if (!engine.superspeed()) {   // a sweep streams 40 MS/s; a USB 2-only adapter cannot feed it
+            engine.log("Sweep needs a USB 3 adapter")
+            return
+        }
         val (lo, hi) = Plans.of(settings).span
         engine.sweep(lo * 1e6, hi * 1e6)
         mode = Mode.SWEEP
@@ -420,6 +431,12 @@ class MainActivity : Activity(), MenuView.Listener, UsbLink.Events {
 
     override fun onScan() {
         if (link.state != UsbLink.State.RUNNING || testRunning) return
+        if (!engine.superspeed()) {   // a scan streams 40 MS/s; a USB 2-only adapter cannot feed it
+            scanOnReturn = false      // this adapter can never fulfil the scan: stop asking for it
+            engine.log("Scan needs a USB 3 adapter; pick a channel instead")
+            refresh()
+            return
+        }
         scanOnReturn = false
         noVideoFound = false
         scanStartedAt = android.os.SystemClock.elapsedRealtime()
@@ -676,7 +693,12 @@ class MainActivity : Activity(), MenuView.Listener, UsbLink.Events {
                 else -> base.copy(tone = Tone.BUSY, headline = where, detail = "Looking for a picture…")
             }
             Mode.IDLE, null -> base.copy(tone = Tone.IDLE, headline = "Ready",
-                detail = if (noVideoFound) "Scan found no video. Pick a channel or scan again." else "Pick a channel, or scan.")
+                detail = when {
+                    noVideoFound -> "Scan found no video. Pick a channel or scan again."
+                    !engine.superspeed() ->
+                        "USB 2 adapter: pick a channel to watch. Scanning and sweeping need a USB 3 adapter."
+                    else -> "Pick a channel, or scan."
+                })
         }
     }
 

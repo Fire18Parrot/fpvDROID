@@ -91,13 +91,14 @@ button.x:hover { background: rgba(255, 255, 255, 0.1); }
 .section-head h2 { margin: 0; font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase;
   color: var(--dim); }
 .section-head button.primary { padding: 5px 14px; }
-#pilots .row { display: grid; grid-template-columns: 34px 1fr auto 62px; gap: 10px; align-items: center;
+#pilots .row, #channels .row { display: grid; grid-template-columns: 34px 1fr auto 62px; gap: 10px; align-items: center;
   padding: 7px 8px; border-radius: 6px; cursor: pointer; font-variant-numeric: tabular-nums; }
-#pilots .row:hover { background: rgba(255, 255, 255, 0.06); }
-#pilots .row.on { background: rgba(138, 180, 248, 0.16); }
-#pilots .row b { color: #fff; }
-#pilots .tag { font-size: 11px; color: var(--accent); text-align: right; }
+#pilots .row:hover, #channels .row:hover { background: rgba(255, 255, 255, 0.06); }
+#pilots .row.on, #channels .row.on { background: rgba(138, 180, 248, 0.16); }
+#pilots .row b, #channels .row b { color: #fff; }
+#pilots .tag, #channels .tag { font-size: 11px; color: var(--accent); text-align: right; }
 #pilots-note { margin: 8px 0 0; }
+.channels-head { margin-top: 16px; }
 .guide ol { padding-left: 20px; } .guide li { margin: 4px 0; } .guide h3 { margin: 14px 0 4px; font-size: 13px; }
 
 /* ?debug */

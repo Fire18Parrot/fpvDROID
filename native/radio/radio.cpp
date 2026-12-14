@@ -153,7 +153,14 @@ bool Radio::dead() const {
   return _dead;
 }
 
-void Radio::open(int fd) {
+void Radio::open(int fd) { open(fd, wsdr::kPid8812bu); }
+
+void Radio::open(int fd, uint16_t pid) {
+  if (pid != wsdr::kPid8812bu && !wsdr::jaguar3_pid(pid)) {
+    std::ostringstream msg;
+    msg << "unsupported adapter (USB id 0x" << std::hex << pid << ")";
+    throw std::invalid_argument(msg.str());
+  }
   close();
   auto log = std::make_shared<Logger>();
   auto rx = std::make_unique<wsdr::Receiver>(log);
@@ -165,7 +172,7 @@ void Radio::open(int fd) {
   s.gain_db = GainControl::kScan;
   s.depth = posted_transfers(false);  // (no watch's stream yet)
   KP_LOGI("radio: opening adapter (%s)", fd >= 0 ? "Android fd" : "bus scan");
-  rx->open(wsdr::kPid8812bu, s, -1, {}, fd);
+  rx->open(pid, s, -1, {}, fd);
   const auto caps = rx->caps();
   KP_LOGI("radio: %s, USB %s, fastest continuous rate %.1f MS/s", caps.chip.c_str(), caps.superspeed ? "3" : "2",
           wsdr::Receiver::rate_of(caps.min_rate_sel) / 1e6);
@@ -177,6 +184,7 @@ void Radio::open(int fd) {
   {
     std::lock_guard<std::mutex> l(_m);
     _superspeed = caps.superspeed;
+    _min_rate_sel = caps.min_rate_sel;
     _chip = caps.chip;
     _gain_max = caps.gain_max;
     _paths = caps.paths;
@@ -512,7 +520,9 @@ void Radio::begin_watch() {
     hz = _watch_hz;
     kind = _watch_kind;
     // 40 MS/s, or 20 MS/s after a fallback. Both on a 40 MHz channel (wifi-sdr RxSettings::wide).
-    rate = _fb.rate_for(_watch_rate);
+    // Never below the adapter's fastest continuous rate: the 8812CU/EU are USB 2 only, and a 40 MS/s
+    // watch there would stall the bus (their min_rate_sel is 4, i.e. 5 MS/s).
+    rate = std::max(_fb.rate_for(_watch_rate), _min_rate_sel);
     _snr_db = -1;
   }
   if (kind == Kind::Hdz) return begin_watch_hdz(hz);

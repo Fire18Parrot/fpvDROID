@@ -58,9 +58,12 @@ public:
   Radio(const Radio &) = delete;
   Radio &operator=(const Radio &) = delete;
 
-  // fd >= 0: the adapter behind this usbfs fd (Android); fd < 0: the first 8812BU on the bus (desktop).
+  // fd >= 0: the adapter behind this usbfs fd (Android); fd < 0: the first adapter on the bus (desktop).
   // Blocking (~5 s chip bring-up). Throws std::exception with a user-presentable message.
+  // open(fd, pid) names the adapter by its USB product id (what wsdr::realtek_pid resolves); only the ids
+  // wifi-sdr supports are accepted, anything else throws std::invalid_argument.
   void open(int fd);
+  void open(int fd, uint16_t pid);
   void close();
   bool is_open() const;
   bool superspeed() const;
@@ -251,6 +254,7 @@ private:
   double _watch_hz = 0, _req_hz = 0;
   int _req_rate = 1;
   int _watch_rate = 1;
+  int _min_rate_sel = 1;  // the adapter's fastest continuously streamed rate_sel; watches never go below it
   Kind _watch_kind = Kind::Analog;   // what the watch decodes
   Kind _resume_kind = Kind::Analog;  // what the scan's _resume_hz is
   double _gain_max = 0;              // the receiver's top gain (HDZero's follows the level up to it)

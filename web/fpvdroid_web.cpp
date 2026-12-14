@@ -7,7 +7,10 @@
 //
 // Commands (one line of text each), every one answered by a "reply" event:
 //   usb3                 switch an 8812BU at USB 2 to USB 3 (it re-enumerates); text = wifi-sdr's result name
-//   open                 bring the adapter up (~3 s) and watch at 20 MS/s (WebUSB cannot carry 40)
+//   open [VID PID]       bring the adapter up (~3 s) and watch at 20 MS/s (WebUSB cannot carry 40).
+//                        VID/PID are the adapter's USB ids in hex; without them the first 8812BU
+//                        found on the bus is used. A USB 2-only 8812EU watches at its fastest
+//                        continuous rate (5 MS/s) instead; scans stay unavailable to it.
 //   close | idle
 //   scan [MHZ]           scan, then watch MHZ if found (or anyway), else the pilot being watched / the strongest
 //   watch MHZ
@@ -25,6 +28,7 @@
 #include <memory>
 #include <mutex>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 
@@ -86,21 +90,27 @@ std::string port_path(libusb_device *d) {
 }
 
 // The 8812BU enumerates at USB 2 after a plug; 40 MS/s scans need USB 3. Find the paired one and switch it.
+// The 8812EU is USB 2 only: it is matched so the page can find it, but request_usb3() answers
+// Unsupported for it -- it cannot be switched, only watched at a reduced rate.
 std::string usb3() {
   libusb_context *ctx = nullptr;
   if (libusb_init(&ctx) != 0) return "Failed: libusb_init";
   libusb_device **list = nullptr;
   const ssize_t n = libusb_get_device_list(ctx, &list);
   int bus = -1, speed = 0;
+  uint16_t pid = 0;
   std::string port;
   for (ssize_t i = 0; i < n; i++) {
     libusb_device_descriptor dd{};
-    if (libusb_get_device_descriptor(list[i], &dd) == 0 &&
-        wsdr::realtek_pid(dd.idVendor, dd.idProduct) == wsdr::kPid8812bu) {
-      bus = libusb_get_bus_number(list[i]);
-      port = port_path(list[i]);
-      speed = libusb_get_device_speed(list[i]);
-      break;
+    if (libusb_get_device_descriptor(list[i], &dd) == 0) {
+      const uint16_t rp = wsdr::realtek_pid(dd.idVendor, dd.idProduct);
+      if (rp == wsdr::kPid8812bu || rp == wsdr::kPid8812eu) {
+        bus = libusb_get_bus_number(list[i]);
+        port = port_path(list[i]);
+        speed = libusb_get_device_speed(list[i]);
+        pid = rp;
+        break;
+      }
     }
   }
   if (list) libusb_free_device_list(list, 1);
@@ -108,7 +118,7 @@ std::string usb3() {
   if (bus < 0) return "NotFound";
   if (speed >= LIBUSB_SPEED_SUPER) return "NotNeeded";
   std::string detail;
-  const auto r = wsdr::request_usb3(wsdr::kPid8812bu, bus, port, &detail);
+  const auto r = wsdr::request_usb3(pid, bus, port, &detail);
   return std::string(wsdr::usb3_switch_name(r)) + (detail.empty() ? "" : ": " + detail);
 }
 
@@ -120,7 +130,16 @@ void run(const std::string &line) {
     if (op == "usb3") {
       reply(op, true, usb3());
     } else if (op == "open") {
-      g_radio->open(-1);
+      // "open" = bus scan (first 8812BU); "open VID PID" (hex) = the adapter the page picked, so a
+      // USB 2-only 8812EU opens even when another Realtek device is also on the bus.
+      unsigned vid = 0, pid = 0;
+      if ((in >> std::hex >> vid) && (in >> pid)) {
+        const uint16_t rp = wsdr::realtek_pid(static_cast<uint16_t>(vid), static_cast<uint16_t>(pid));
+        if (rp == 0) throw std::runtime_error("unknown adapter");
+        g_radio->open(-1, rp);
+      } else {
+        g_radio->open(-1);
+      }
       g_radio->set_watch_rate(2);
       reply(op, true, g_radio->superspeed() ? "USB 3" : "USB 2");
     } else if (op == "close") {

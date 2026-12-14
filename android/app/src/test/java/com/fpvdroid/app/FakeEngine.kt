@@ -171,7 +171,7 @@ class FakeEngine : Engine {
         return switchResults.removeFirstOrNull() ?: switchResult
     }
 
-    override fun open(fd: Int): String {
+    override fun open(fd: Int, vid: Int, pid: Int): String {
         synchronized(this) { insideOpen++; rec("open", fd) }
         try {
             gate?.let { check(it.await(10, TimeUnit.SECONDS)) { "FakeEngine.open was held and never released" } }

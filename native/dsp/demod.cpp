@@ -6,8 +6,10 @@
 // is noisy (channel_filter.h), discriminator.
 #include <algorithm>
 #include <cmath>
+#include <array>
 #include <cstring>
 
+#include "alias_unwrap.h"
 #include "channel_filter.h"
 #include "sums.h"
 #include "vec.h"
@@ -66,7 +68,149 @@ inline float atan2_bf(float y, float x, float k, const Atan &c) {
 }
 }  // namespace
 
+// The alias path (fs_in < 10e6, video.h): DC removal, the mixer, the discriminator at the stream's own rate (which wraps
+// at +-fs/2: the signal is wider than that), AliasUnwrap, then each step stretched into four (20 MS/s, linearly: the
+// decoder is built for that rate).
+void FrontEnd::demod_alias(const cf *xs, size_t n, std::vector<float> &out) {
+  constexpr float kPeak = 0.15f;      // the sharpening of the steps (below)
+  constexpr float kCombGain = 1.5f;   // grey: how much of what the comb finds in the fold band is taken off (1: all)
+  constexpr int kUp = static_cast<int>(kAliasOutHz / 5e6);
+  out.resize(n * kUp);
+  _ad.resize(kTab);
+  _agr.resize(kTab);
+  _agi.resize(kTab);
+  _au.resize(kTab);
+  const float k = static_cast<float>(_fs_in / (2 * M_PI) / 1e6);  // rad/sample -> MHz
+  const Atan at = {kAtan.p3, kAtan.p2, kAtan.p1, kAtan.half_pi, kAtan.pi, kAtan.tiny};
+  float *o = out.data();
+  while (n > 0) {
+    const int m = static_cast<int>(std::min<size_t>(n, kTab));
+    float sr = 0, si = 0;
+    for (int i = 0; i < m; i++) {
+      sr += xs[i].real();
+      si += xs[i].imag();
+    }
+    _dc += (cf(sr / m, si / m) - _dc) * 0.3f;
+    const float dr = _dc.real(), di = _dc.imag();
+    const float pr = _rot.real(), pi = _rot.imag();
+    const float *tr = _tr.data(), *ti = _ti.data();
+    float lr = _prev.real(), li = _prev.imag();
+    for (int i = 0; i < m; i++) {
+      const float xr = xs[i].real() - dr, xi = xs[i].imag() - di;
+      const float cr = pr * tr[i] - pi * ti[i], ci = pr * ti[i] + pi * tr[i];
+      const float yr = xr * cr - xi * ci, yi = xr * ci + xi * cr;  // the mixed sample
+      const float re = yr * lr + yi * li, im = yi * lr - yr * li;  // it times the conjugate of the one before
+      _agr[i] = re;
+      _agi[i] = im;
+      _ad[i] = atan2_bf(im, re, k, at);
+      lr = yr;
+      li = yi;
+    }
+    _prev = cf(lr, li);
+    _rot *= _stepN;
+    if (m < kTab) _rot = cf(pr, pi) * cf(tr[m], ti[m]);
+    _rot /= std::abs(_rot);
+    _unwrap->run(_ad.data(), _agr.data(), _agi.data(), static_cast<size_t>(m), _au.data());
+    // black and white: the fold out of the brightness by a comb over the lines. The subcarrier is an odd number of
+    // half cycles a line (NTSC 227.5, PAL 283.75 + 25 Hz): it flips from one line to the next, and a brightness
+    // does not. Half the difference of a step and the one a line before is the subcarrier alone (and the picture's
+    // vertical detail), and what the band-pass round the fold lets of it through is taken off the step.
+    const bool grey = _picture.load(std::memory_order_relaxed).grey;
+    if (grey && _unwrap->locked()) {
+      const double L = _unwrap->line_samples();
+      if (!_greyed || std::fabs(L - _cb_for) > 0.5) {
+        _cb_for = L;
+        const double fsc = L < 319.0 ? 3579545.0 : 4433618.75, fold = std::fabs(_fs_in - fsc);
+        const double wc = 2 * M_PI * fold / _fs_in, al = std::sin(wc) / (2 * 1.5), a0 = 1 + al;
+        _cb = Bq{};
+        _cb.b0 = static_cast<float>(al / a0), _cb.b2 = static_cast<float>(-al / a0);
+        _cb.a1 = static_cast<float>(-2 * std::cos(wc) / a0), _cb.a2 = static_cast<float>((1 - al) / a0);
+      }
+      _greyed = true;
+      const uint32_t Li = static_cast<uint32_t>(L);
+      const float lf = static_cast<float>(L - Li);
+      for (int i = 0; i < m; i++) {
+        const float x = _au[i];
+        _lh[_lpos & 1023] = x;
+        const float a = _lh[(_lpos - Li) & 1023], b = _lh[(_lpos - Li - 1) & 1023];
+        const float d = a + (b - a) * lf;  // the step a line before, by linear interpolation
+        _lpos++;
+        const float c = _cb.run(0.5f * (x - d));
+        _au[i] = x - kCombGain * c;
+      }
+    } else {
+      _greyed = false;
+    }
+    // a little sharpening of the steps (a 3-tap peaking filter, one step late): the interpolation and the channel's
+    // own roll-off soften the picture's edges, and the 5 MS/s stream has none to spare
+    {
+      for (int i = 0; i < m; i++) {
+        const float x = _au[i];  // the step now; _nx[0] the one before, _nx[1] the one before that
+        _au[i] = _nx[0] + kPeak * (2 * _nx[0] - x - _nx[1]);
+        _nx[1] = _nx[0];
+        _nx[0] = x;
+      }
+    }
+    // each step into four, by a windowed sinc over eight steps (a Hann window): the picture's detail up to the 2.5 MHz
+    // the stream has, where a straight line between steps takes the top of it off (and the moire of the noise's
+    // aliasing is no worse than the noise). The output is the steps' signal 3.5 steps late (0.7 us).
+    static const auto taps = [] {
+      std::array<std::array<float, 8>, kUp> t{};
+      for (int ph = 0; ph < kUp; ph++) {
+        float sum = 0;
+        for (int k = 0; k < 8; k++) {
+          const double x = k - 3 - static_cast<double>(ph) / kUp;  // from the sample being put out
+          const double sinc = x == 0 ? 1.0 : std::sin(M_PI * x) / (M_PI * x);
+          const double win = 0.5 + 0.5 * std::cos(M_PI * x / 4.5);
+          t[ph][k] = static_cast<float>(sinc * win);
+          sum += t[ph][k];
+        }
+        for (int k = 0; k < 8; k++) t[ph][k] /= sum;
+      }
+      return t;
+    }();
+    // the standard's chroma, from the line period (NTSC lines are 317.8 samples long at 5 MS/s, PAL's 320)
+    if (_unwrap->locked() && std::fabs(_unwrap->line_samples() - _fold_for) > 0.5) {
+      _fold_for = _unwrap->line_samples();
+      const double fsc = _fold_for < 319.0 ? 3579545.0 : 4433618.75, fold = std::fabs(_fs_in - fsc);
+      const double fo = kAliasOutHz;
+      const double wn = 2 * M_PI * fold / fo, r = 0.9, cn = std::cos(wn);
+      const double g = (1 - 2 * r * cn + r * r) / (2 - 2 * cn);  // unity at DC
+      _nt = Bq{};
+      _nt.b0 = static_cast<float>(g), _nt.b1 = static_cast<float>(-2 * cn * g), _nt.b2 = static_cast<float>(g);
+      _nt.a1 = static_cast<float>(-2 * r * cn), _nt.a2 = static_cast<float>(r * r);
+      const double wc = 2 * M_PI * fsc / fo, al = std::sin(wc) / (2 * 2.5), a0 = 1 + al;  // band-pass, Q 2.5
+      _bp = Bq{};
+      _bp.b0 = static_cast<float>(al / a0), _bp.b2 = static_cast<float>(-al / a0);
+      _bp.a1 = static_cast<float>(-2 * std::cos(wc) / a0), _bp.a2 = static_cast<float>((1 - al) / a0);
+      // (the sharpening above makes the fold kPeak-dependent: its gain at the fold's frequency, taken back)
+      const double wf = 2 * M_PI * fold / _fs_in;
+      _chroma_gain = static_cast<float>(1.0 / (1.0 + kPeak * (2 - 2 * std::cos(wf))));
+    }
+    const bool fold_on = _unwrap->locked();
+    static const float cosv[4] = {1, 0, -1, 0};
+    float *hist = _alias_hist;
+    for (int i = 0; i < m; i++) {
+      std::memmove(hist, hist + 1, 7 * sizeof(float));
+      hist[7] = _au[i];
+      for (int ph = 0; ph < kUp; ph++) {
+        float y = 0;
+        for (int k = 0; k < 8; k++) y += taps[ph][k] * hist[k];
+        if (fold_on) {
+          const float ch = grey ? 0.f : _bp.run(2 * cosv[_cphase & 3] * y);
+          y = _nt.run(y) + _chroma_gain * ch;
+        }
+        _cphase++;
+        *o++ = y;
+      }
+    }
+    xs += m;
+    n -= m;
+  }
+}
+
 void FrontEnd::demod(const cf *xs, size_t n, std::vector<float> &out) {
+  if (_alias) return demod_alias(xs, n, out);
   // One output a sample, or at 40 MS/s one for each even place of the halfband's windows among the n (the first of
   // those is sample _phase). Sized once, and not emptied first: a vector that comes in this long, as the radio's
   // blocks do (their buffers go round, decode_queue.h), is then not filled with zeros ahead of the discriminator's

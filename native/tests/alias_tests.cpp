@@ -1,0 +1,99 @@
+// kp_alias_tests: AliasUnwrap (alias_unwrap.h) on the discriminator of a synthetic FM video carrier whose swing is
+// wider than the 5 MHz a 5 MS/s stream reads it in: it must find the line period (NTSC and PAL), and give the levels
+// back unwrapped, up to one constant (ctest: "alias"). Plain checks, as in radio_tests.cpp.
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <vector>
+
+#include "alias_unwrap.h"
+
+using namespace kp;
+
+static int g_checks = 0, g_failed = 0;
+#define CHECK(c)                                                                  \
+  do {                                                                            \
+    g_checks++;                                                                   \
+    if (!(c)) {                                                                   \
+      g_failed++;                                                                 \
+      std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #c);  \
+    }                                                                             \
+  } while (0)
+
+// The picture's level (MHz, sync tip to white over `swing`) at a place on a line of `line` samples, in line n: a
+// sync pulse, blanking 40 of the 140 IRE of the swing above it (2.4 MHz of the 8.5 a real VTX was measured to swing
+// the carrier), then a slow ramp and a few soft features that change little from line to line, as a real picture does.
+static double level(int n, double x, double line, double swing) {
+  const double p = x / line;
+  if (p < 0.075) return 0;  // sync tip
+  const double pic = 0.25 + 0.55 * (0.5 + 0.5 * std::sin(2 * M_PI * (1.5 * p + 0.004 * n))) +
+                     0.15 * std::sin(2 * M_PI * (6 * p) + 0.02 * n);
+  const double fade = std::clamp((p - 0.15) / 0.05, 0.0, 1.0);  // (the back porch, then the picture comes in)
+  return swing * (0.286 + 0.714 * std::clamp(pic, 0.0, 1.0) * fade);
+}
+
+// The same, band-limited as a real carrier is (the edges take about 8 samples, the channel's 6 MHz or so at 5 MS/s):
+// a moving average of 9 points of the ideal one, at a tenth of a sample's steps.
+static double level_slew(int n, double x, double line, double swing) {
+  double sum = 0;
+  for (int k = -4; k <= 4; k++) sum += level(n, std::fmod(x + k + line, line), line, swing);
+  return sum / 9;
+}
+
+static void run_case(const char *name, double line, double swing, double noise_mhz) {
+  AliasUnwrap au(5.0f);
+  const int total = static_cast<int>(line * 1500);
+  std::vector<float> truth(total), d(total), gr(total), gi(total), u(total);
+  unsigned seed = 12345;
+  auto rnd = [&] {
+    seed = seed * 1664525u + 1013904223u;
+    return (static_cast<double>(seed >> 8) / (1 << 24)) - 0.5;
+  };
+  for (int i = 0; i < total; i++) {
+    const int n = static_cast<int>(i / line);
+    truth[i] = static_cast<float>(level_slew(n, std::fmod(i, line), line, swing) - 2.0 + noise_mhz * rnd());
+    // the discriminator reads it wrapped: its phasor, and its value in [-2.5, 2.5)
+    const double w = truth[i] - 5.0 * std::floor((truth[i] + 2.5) / 5.0);
+    gr[i] = static_cast<float>(std::cos(2 * M_PI * w / 5.0));
+    gi[i] = static_cast<float>(std::sin(2 * M_PI * w / 5.0));
+    d[i] = static_cast<float>(w);
+  }
+  for (int i = 0; i < total; i += 4096)  // (in blocks, as the radio's)
+    au.run(d.data() + i, gr.data() + i, gi.data() + i, std::min(4096, total - i), u.data() + i);
+  std::printf("%s: line %.3f (true %.3f), locked %d, quality %.2f\n", name, au.line_samples(), line, au.locked(),
+              au.quality());
+  CHECK(au.locked());
+  CHECK(std::fabs(au.line_samples() - line) < 0.5);
+  // the output is the input a line late, a constant off (a multiple of 5 MHz and the mean it began at): compare
+  // from the third second on, where the constant is whatever the median of the differences says
+  // (a line is cut at 317 or 318 samples, so the delay is one of those: the better of the two at each place)
+  const int lag = static_cast<int>(std::lround(line));
+  const int a = total / 2, b = total - lag - 2;
+  std::vector<float> diff;
+  // (the picture itself, past the sync and the porch: the sync's own branch is the decoder's to find by its levels)
+  const auto in_picture = [&](int i) { return std::fmod(i, line) / line > 0.2; };
+  for (int i = a; i < b; i++)
+    if (in_picture(i)) diff.push_back(u[i + lag] - truth[i]);
+  std::nth_element(diff.begin(), diff.begin() + diff.size() / 2, diff.end());
+  const float c = diff[diff.size() / 2];
+  int bad = 0, seen = 0;
+  for (int i = a; i < b; i++) {
+    if (!in_picture(i)) continue;
+    seen++;
+    float best = 1e9f;
+    for (int k = -1; k <= 1; k++) best = std::min(best, std::fabs(u[i + lag + k] - truth[i] - c));
+    if (best > 1.0f) bad++;
+  }
+  const double frac = static_cast<double>(bad) / seen;
+  std::printf("  wrong by over 1 MHz: %.2f %%\n", 100 * frac);
+  CHECK(frac < 0.03);
+}
+
+int main() {
+  run_case("NTSC, 8.5 MHz swing", 317.78, 8.5, 0.0);
+  run_case("PAL, 8.5 MHz swing", 320.0, 8.5, 0.0);
+  run_case("NTSC, 7 MHz swing, noise", 317.78, 7.0, 0.5);
+  std::printf("%d checks, %d failed\n", g_checks, g_failed);
+  return g_failed ? 1 : 0;
+}

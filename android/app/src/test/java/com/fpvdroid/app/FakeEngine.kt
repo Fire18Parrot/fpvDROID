@@ -171,7 +171,7 @@ class FakeEngine : Engine {
         return switchResults.removeFirstOrNull() ?: switchResult
     }
 
-    override fun open(fd: Int): String {
+    override fun open(fd: Int, pid: Int): String {
         synchronized(this) { insideOpen++; rec("open", fd) }
         try {
             gate?.let { check(it.await(10, TimeUnit.SECONDS)) { "FakeEngine.open was held and never released" } }
@@ -308,8 +308,8 @@ class FakeEngine : Engine {
         return (offset != on).also { offset = on }
     }
 
-    @Synchronized override fun setPicture(comb: Boolean, smoothLines: Boolean, strips: Boolean) =
-        rec("setPicture", comb, smoothLines, strips)
+    @Synchronized override fun setPicture(comb: Boolean, smoothLines: Boolean, strips: Boolean, grey: Boolean) =
+        if (grey) rec("setPicture", comb, smoothLines, strips, grey) else rec("setPicture", comb, smoothLines, strips)
 
     // HDZero's OSD is kept apart from the calls: the switch is sent again with every picture setting, and the font
     // comes from a thread of its own at launch

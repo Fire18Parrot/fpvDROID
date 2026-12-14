@@ -263,7 +263,7 @@ class MainActivity : Activity(), MenuView.Listener, UsbLink.Events {
 
     // ---------------------------------------------------------------------------------------- settings -> native
     private fun applyPicture() {
-        engine.setPicture(settings.comb, settings.smoothLines, !settings.vsync)
+        engine.setPicture(settings.comb, settings.smoothLines, !settings.vsync, settings.narrowGrey)
         engine.setOsd(settings.osd)
         engine.setHdzHide(settings.hdzHide)
         // Max screen Hz asks the display for another refresh rate

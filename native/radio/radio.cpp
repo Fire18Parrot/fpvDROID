@@ -84,7 +84,7 @@ bool Radio::dead() const {
   return _dead;
 }
 
-void Radio::open(int fd) {
+void Radio::open(int fd, int pid) {
   close();
   auto log = std::make_shared<Logger>();
   auto rx = std::make_unique<wsdr::Receiver>(log);
@@ -96,21 +96,24 @@ void Radio::open(int fd) {
   s.gain_db = GainControl::kScan;
   s.depth = posted_transfers(false);  // (no watch's stream yet)
   KP_LOGI("radio: opening adapter (%s)", fd >= 0 ? "Android fd" : "bus scan");
-  rx->open(wsdr::kPid8812bu, s, -1, {}, fd);
+  rx->open(static_cast<uint16_t>(pid), s, -1, {}, fd);
   const auto caps = rx->caps();
   KP_LOGI("radio: %s, USB %s, fastest continuous rate %.1f MS/s", caps.chip.c_str(), caps.superspeed ? "3" : "2",
           wsdr::Receiver::rate_of(caps.min_rate_sel) / 1e6);
+  // 40 MS/s does not stream on USB 2; open at a rate it can, so the stream still comes up (for an 8812BU, for
+  // diagnostics; for an 8812EU, which has no USB 3, that is the watch)
   if (!caps.superspeed) {
-    // 40 MS/s does not stream on USB 2; open at a rate it can, so the stream still comes up for diagnostics
     s.rate_sel = caps.min_rate_sel;
     rx->set(s);
   }
+  const bool narrow = !caps.superspeed && caps.cu;
   {
     std::lock_guard<std::mutex> l(_m);
     _superspeed = caps.superspeed;
+    _narrow = narrow;
     _chip = caps.chip;
     _gain_max = caps.gain_max;
-    _paths = caps.paths;
+    _paths = narrow ? 1 : caps.paths;
     _open = true;
     _mode = Mode::Idle;
     _mode_epoch++;
@@ -255,7 +258,7 @@ void Radio::tune(double hz, int rate_sel, bool watching, Kind kind) {
 // close() set _open under: a call that races a close cannot leave the closed radio in its mode.
 void Radio::scan(double prefer_hz, Kind prefer_kind) {
   std::lock_guard<std::mutex> l(_m);
-  if (!_open) return;
+  if (!_open || _narrow) return;  // a scan retunes every 20 MHz and wants 40 MS/s to see 33 MHz of each
   _resume_hz = prefer_hz > 0 ? prefer_hz : _mode == Mode::Watch ? _watch_hz : 0;
   _resume_kind = prefer_hz > 0 ? prefer_kind : _watch_kind;
   _mode = Mode::Scan;
@@ -270,7 +273,7 @@ void Radio::watch(double hz, Kind kind) {
   std::lock_guard<std::mutex> l(_m);
   if (!_open) return;
   _watch_hz = hz;
-  _watch_kind = kind;
+  _watch_kind = _narrow ? Kind::Analog : kind;  // (HDZero's 23 MHz does not fold into 5)
   _mode = Mode::Watch;
   _mode_epoch++;
 }
@@ -286,7 +289,7 @@ void Radio::stream_test(int rate_sel, double seconds) {
 
 void Radio::sweep(double lo_hz, double hi_hz) {
   std::lock_guard<std::mutex> l(_m);
-  if (!_open) return;
+  if (!_open || _narrow) return;
   _sweep.start(lo_hz, hi_hz);
   _mode = Mode::Sweep;
   _mode_epoch++;
@@ -424,8 +427,9 @@ void Radio::begin_watch() {
     std::lock_guard<std::mutex> l(_m);
     hz = _watch_hz;
     kind = _watch_kind;
-    // 40 MS/s, or 20 MS/s after a fallback. Both on a 40 MHz channel (wifi-sdr RxSettings::wide).
-    rate = _fb.rate_for(_watch_rate);
+    // 40 MS/s, or 20 MS/s after a fallback. Both on a 40 MHz channel (wifi-sdr RxSettings::wide). A narrow adapter
+    // has the one rate it can carry.
+    rate = _narrow ? _req_rate : _fb.rate_for(_watch_rate);
     _snr_db = -1;
   }
   if (kind == Kind::Hdz) return begin_watch_hdz(hz);

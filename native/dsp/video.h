@@ -131,6 +131,11 @@ struct PictureOpts {
   // pictures would have to wait for Frame::finished()).
   // From the Play RX fork's line sink (github.com/scerstt/PlayRX).
   bool strips : 1 = false;
+  // Black and white (RTL8812EU and the other USB 2 adapters, which read the picture at 5 MS/s: colour there is the
+  // subcarrier brought back from where the stream folds it, with the noise that comes with it). On: no colour, and
+  // the picture's brightness is cleaned of the fold by a comb over the lines (see FrontEnd::demod_alias). No
+  // effect on a full-rate stream.
+  bool grey : 1 = false;
 };
 
 // Low latency: how many field lines a strip (PictureOpts::strips) holds: ~2 ms of picture, 8 strips a field NTSC,
@@ -139,9 +144,18 @@ constexpr int kStripRows = 32;
 
 class Decoder;
 class ChannelFilter;
+class AliasUnwrap;
+
+// The stream rate below which the signal does not fit in the stream (an RTL8812EU on USB 2: 5 MS/s): the front end
+// then reads the carrier's frequency modulo the sample rate and puts the wraps back (alias_unwrap.h), and hands the
+// decoder 20 MS/s, four to a sample.
+constexpr double kAliasBelowHz = 10e6;
+constexpr double kAliasOutHz = 20e6;
 
 // IQ (at fs_in) -> DC removal -> NCO -> [halfband /2 when fs_in >= 40e6] -> [channel filter, while the sync is
 // noisy] -> FM discriminator -> Decoder.
+// At fs_in < 10e6 (kAliasBelowHz) the signal is folded by the stream's own rate: DC removal -> NCO -> discriminator
+// -> AliasUnwrap -> x4 -> Decoder, with no channel filter.
 class FrontEnd {
 public:
   FrontEnd(double fs_in, double shift_hz, FrameSink sink, const DecoderOpts &o = {}, const PictureOpts &p = {});
@@ -161,6 +175,37 @@ public:
 private:
   double _fs_in, _fs_out, _shift = 0;
   bool _decimate;
+  bool _alias = false;
+  AliasUnwrap *_unwrap = nullptr;
+  std::vector<float> _ad, _agr, _agi, _au;  // the alias path's steps (MHz), their phasors, the unwrapped steps
+  float _nx[2] = {};                        // the sharpening's memory: the last two unwrapped steps
+  // The colour subcarrier (NTSC 3.58 MHz, PAL 4.43) is past a 5 MS/s stream's Nyquist and lies in it folded, at
+  // fs - fsc (1.42, 0.57 MHz), its phase reversed. Mixing the 20 MS/s stream with a 5 MHz cosine (1, 0, -1, 0) brings
+  // it back to fsc with its phase as it was: _cb/_ca the band-pass there, _nb/_na the notch that takes the fold out
+  // of the brightness, _cx/_cy their memory, _cphase the cosine's place, _fold_for the line period they are for.
+  struct Bq {
+    float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+    float run(float x) {
+      const float y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+      x2 = x1, x1 = x, y2 = y1, y1 = y;
+      return y;
+    }
+  };
+  Bq _bp, _nt;
+  // grey: the fold taken out of the brightness by a line comb, on the 5 MS/s steps: _lh the steps of the last
+  // 1024, _lpos where the next goes, _cb the band-pass round the fold (at the stream's rate), _greyed whether the
+  // comb was on for the steps before.
+  float _lh[1024] = {};
+  uint32_t _lpos = 0;
+  Bq _cb;
+  bool _greyed = false;
+  double _cb_for = 0;
+  float _lo = 0, _hi = 0;  // the lowest and the highest of the steps lately (the vertical blur keeps off the sync)
+  float _chroma_gain = 1;
+  int _cphase = 0;
+  double _fold_for = 0;
+  float _alias_hist[8] = {};                // the last eight unwrapped steps, the x4 interpolator's memory
+  void demod_alias(const cf *x, size_t n, std::vector<float> &out);
   static constexpr int kHb = 23;   // halfband taps
   static constexpr int kTab = 4096;  // mixer table / chunk length
   static constexpr int kHbGroups = 4;  // the halfband takes so many groups of four outputs a pass (demod)

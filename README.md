@@ -16,6 +16,8 @@ Glass to glass latency, measured with a 240fps camera:
 - A phone with Android 10 or later and a USB-C port that does USB 3.
 - A USB 3 Wi-Fi adapter with the Realtek RTL8812BU chip. A cheap generic one works: fpvDROID is developed with
   [this Comfast one from AliExpress](https://www.aliexpress.com/item/1005007123363018.html) (antenna version).
+- Or a USB 2 adapter with the RTL8812EU chip (`0bda:a81a`), for analog video only: see
+  [RTL8812EU](#rtl8812eu-usb-2) below.
 - A USB 3 OTG adapter or cable between the two. Video needs USB 3, and the app tells you when the link is only USB 2.
 
 The app accepts an adapter that reports Realtek's own USB ID for the chip (`0bda:b812`), as the Comfast does, or
@@ -219,3 +221,19 @@ kepyur has since taken fpvDROID's analog decoder and its low-latency drawing, so
 rules behind the scan and the Spectrum tab.
 
 License: GPL-2.0 (wifi-sdr is GPL-2.0-only).
+
+## RTL8812EU (USB 2)
+
+The RTL8812EU adapter (`0bda:a81a`) is USB 2 only, so the chip can send the app 5 million samples a second, a
+fifth of what the RTL8812BU does on USB 3 (nothing packs the samples smaller: the chip's capture buffer has a fixed 8
+bytes a sample). The app reads analog video from it anyway: a 20 MHz analog channel folds into the 5 MHz it has (the
+chip takes every 16th sample with no filter before it), the app unwraps the frequency the fold leaves modulo 5 MHz,
+and the picture comes out of that. It is the same signal at a quarter of the sampling: expect a noisier picture than
+on USB 3.
+
+- Analog on 5 GHz only (the chip has no 2.4 GHz). No Scan, no Spectrum, no HDZero, no diversity.
+- Set the channel by hand; the picture needs a few seconds to settle after tuning.
+- Picture menu, **Black and white (RTL8812EU)**: off, a picture with some colour (the colour carrier is folded too, and
+  is brought back out of the fold with the noise that comes with it); on, a cleaner black and white picture.
+- NTSC and PAL are found by their line rate. Tested with the adapter and an NTSC VTX on a computer from a recording;
+  not yet on a phone.

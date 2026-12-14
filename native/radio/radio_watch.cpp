@@ -134,7 +134,8 @@ void Radio::handle_watch(Bank &b) {
   bool give_up = false;
   if (!_fe || b.fs != _fe_fs || b.shift_hz != _fe_shift) new_front_end(b);
   else if (b.gen != _watch_gen) give_up = stream_restarted(b, t);
-  if (give_up || blocks_lost(b, t)) {
+  // (a narrow adapter has no other rate to fall back to)
+  if (!_narrow && (give_up || blocks_lost(b, t))) {
     fall_back(req);
     return;
   }
@@ -148,7 +149,7 @@ void Radio::handle_watch(Bank &b) {
   // The stream for the discriminator, into _iq. What reads a path as it came in, or changes it ahead of the
   // combiner, has the paths laid out whole first: the live SNR's spectrum while one is being taken, a recording,
   // the repair. The rest of the time the combiner takes both paths from the bank's words itself.
-  const bool repair = _repair.wanted(b.shift_hz);
+  const bool repair = !_narrow && _repair.wanted(b.shift_hz);  // (the chip's DC filter is a 20 / 40 MS/s matter)
   if (both_paths() && !repair && !snr_due(t) && !_rec.wanted())
     watch_from_words(b, t);
   else
@@ -196,7 +197,7 @@ void Radio::watch_from_words(const Bank &b, int64_t t_ms) {
 // The Diversity setting, taken once for the whole bank: path B's gain watch, its repair and the combiner all go
 // by the same. A change starts the combiner afresh.
 void Radio::take_diversity(double fs) {
-  const Diversity d = _diversity.load();
+  const Diversity d = _narrow ? Diversity::Off : _diversity.load();  // (one antenna: 5 MS/s of one path is all the link has)
   if (d == _bank_diversity) return;
   _bank_diversity = d;
   _combiner.reset(fs, d == Diversity::Best);

@@ -679,6 +679,8 @@ class MenuView(ctx: Context, private val s: Settings, private val on: Listener) 
         p.addView(divider(context))
         p.addView(toggle("Smooth lines", "A steady picture with clean diagonals instead of stair steps", s.smoothLines) { s.smoothLines = it })
         p.addView(divider(context))
+        p.addView(toggle("Black and white (RTL8812EU)", "For USB 2 adapters, which read the picture at a fifth of the usual rate: a cleaner picture without colour. Off: colour, with some noise", s.narrowGrey) { s.narrowGrey = it })
+        p.addView(divider(context))
         maxHzRow = toggle("Max screen Hz", MAX_HZ_WORDS, s.maxScreenHz) { s.maxScreenHz = it }
         p.addView(maxHzRow)
         p.addView(divider(context))

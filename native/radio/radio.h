@@ -58,12 +58,17 @@ public:
   Radio(const Radio &) = delete;
   Radio &operator=(const Radio &) = delete;
 
-  // fd >= 0: the adapter behind this usbfs fd (Android); fd < 0: the first 8812BU on the bus (desktop).
+  // fd >= 0: the adapter behind this usbfs fd (Android); fd < 0: the first adapter of that Realtek id on the bus
+  // (desktop). pid: 0xb812 (RTL8812BU, USB 3, 40 MS/s) or 0xa81a (RTL8812EU, USB 2 only: see narrow()).
   // Blocking (~5 s chip bring-up). Throws std::exception with a user-presentable message.
-  void open(int fd);
+  void open(int fd, int pid = 0xb812);
   void close();
   bool is_open() const;
   bool superspeed() const;
+  // The adapter cannot stream the 20 or 40 MS/s a picture is decoded from (an RTL8812EU on its USB 2): it streams 5
+  // MS/s, which the front end reads folded (alias_unwrap.h). Analog video only: no scan, sweep or HDZero, no
+  // fallback to another rate, one antenna.
+  bool narrow() const { return _narrow; }
   // The DSP thread has stopped because the receiver did (the adapter was lost, or its stream kept failing): the
   // Radio still reads as open, but nothing more will come until open() again (which clears this).
   bool dead() const;
@@ -271,6 +276,7 @@ private:
   BandPicture _band;  // what scans and sweeps have seen, and what sweeps have recognised in it (sweep.h)
   Sweep _sweep;       // the span and the passes of the sweep asked for last
   bool _superspeed = false, _open = false;
+  bool _narrow = false;  // narrow()
   std::string _chip;
 
   // bank queue

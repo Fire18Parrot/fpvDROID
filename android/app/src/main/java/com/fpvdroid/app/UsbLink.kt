@@ -164,9 +164,12 @@ class UsbLink(context: Context, private val engine: Engine, private val events: 
     }
 
     // ---------------------------------------------------------------------------------------- connecting
-    private fun ours(d: UsbDevice) = // T4U v3, T3U, T3U Plus; Realtek's own 8812BU id
+    private fun ours(d: UsbDevice) = // T4U v3, T3U, T3U Plus; Realtek's own 8812BU id; the RTL8812EU
         (d.vendorId == 0x2357 && d.productId in setOf(0x0115, 0x012d, 0x0138)) ||
-            (d.vendorId == 0x0bda && d.productId == 0xb812)
+            (d.vendorId == 0x0bda && (d.productId == 0xb812 || d.productId == PID_8812EU))
+
+    /** An RTL8812EU: USB 2 only, so no switch to USB 3 and a radio that streams 5 MS/s of analog video (narrow). */
+    private fun isEu(d: UsbDevice) = d.vendorId == 0x0bda && d.productId == PID_8812EU
 
     private fun set(s: State, msg: String = "", why: String = "") {
         if (s == state && msg == message && why == cause) return
@@ -237,7 +240,8 @@ class UsbLink(context: Context, private val engine: Engine, private val events: 
             if (gen == generation && opening)
                 set(state, "Taking too long. $REPLUG")
         }, SLOW_OPEN_MS)
-        val trySwitch = switchRequests < MAX_SWITCH_REQUESTS
+        val eu = isEu(d)
+        val trySwitch = !eu && switchRequests < MAX_SWITCH_REQUESTS
         worker.execute {
             val sw = if (trySwitch) engine.usb3Switch(fd) else "skipped"
             if (sw.startsWith("requested")) {
@@ -267,8 +271,9 @@ class UsbLink(context: Context, private val engine: Engine, private val events: 
                 return@execute
             }
             holder = me   // from here on the native radio is ours to close
-            val err = engine.open(fd)
-            val fast = err.isEmpty() && engine.superspeed()
+            val err = engine.open(fd, if (eu) PID_8812EU else 0xb812)
+            // (an 8812EU has no USB 3 to be on: its radio runs at the 5 MS/s its link carries, which is its best)
+            val fast = err.isEmpty() && (eu || engine.superspeed())
             ui.post {
                 if (gen != generation) return@post   // unplugged meanwhile: the close queued behind us tidies up
                 when {
@@ -527,6 +532,9 @@ class UsbLink(context: Context, private val engine: Engine, private val events: 
     }
 
     companion object {
+        /** Realtek's id for the RTL8812EU (0bda:a81a). */
+        const val PID_8812EU = 0xa81a
+
         /**
          * One worker for the process, as the native radio is one for the process: every open and close runs in
          * the order it was asked for, whichever activity instance asked.

@@ -165,12 +165,12 @@ JNIEXPORT jstring JNICALL Java_com_fpvdroid_app_Native_usb3Switch(JNIEnv *env, j
   return env->NewStringUTF(out.c_str());
 }
 
-JNIEXPORT jstring JNICALL Java_com_fpvdroid_app_Native_open(JNIEnv *env, jclass, jint fd) {
+JNIEXPORT jstring JNICALL Java_com_fpvdroid_app_Native_open(JNIEnv *env, jclass, jint fd, jint pid) {
   std::lock_guard<std::mutex> l(g_api);
   try {
     g_radio->close();  // open() would; before the environment changes, so that none of its threads is reading it
     apply_env();
-    g_radio->open(fd);
+    g_radio->open(fd, pid);
     return env->NewStringUTF("");
   } catch (const std::exception &e) {
     KP_LOGE("open failed: %s", e.what());
@@ -245,8 +245,9 @@ JNIEXPORT jboolean JNICALL Java_com_fpvdroid_app_Native_setOffsetTuning(JNIEnv *
 }
 
 JNIEXPORT void JNICALL Java_com_fpvdroid_app_Native_setPicture(JNIEnv *, jclass, jboolean comb, jboolean smooth,
-                                                             jboolean strips) {
+                                                             jboolean strips, jboolean grey) {
   PictureOpts p;
+  p.grey = grey;
   p.comb = comb;
   p.smooth_lines = smooth;
   p.strips = strips;

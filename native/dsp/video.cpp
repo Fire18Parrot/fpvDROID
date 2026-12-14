@@ -1,6 +1,7 @@
 // fpvDROID video decoder. See video.h. The algorithm follows vtx-spike/viewer/vtxview.cpp (measured on a
 // real R4 NTSC VTX: 93-96 % of lines locked); changes are marked "fpvDROID:".
 #include "video.h"
+#include "alias_unwrap.h"
 
 #include <algorithm>
 #include <atomic>
@@ -589,7 +590,7 @@ private:
   // colour, and the reference its colour is drawn against.
   LineColour colour(const std::optional<Burst> &b, bool locked) {
     // (in colour: a line whose hsync was found, or one the hold has the start of, for a noisy signal's colour)
-    const bool wanted = o.colour && (locked || (hold.holding() && burst.averaging()));
+    const bool wanted = o.colour && !pic.grey && (locked || (hold.holding() && burst.averaging()));
     LineColour c;
     c.on = wanted && b && burst.line(*b, line_idx, levels.blank - levels.tip, c.v_switched);
     c.phase = burst.phase();
@@ -861,8 +862,12 @@ private:
 };
 
 // ---- front end: its two halves made, and decode()'s (demod()'s is in demod.cpp) --------------------------
-FrontEnd::FrontEnd(double fs_in, double shift_hz, FrameSink sink, const DecoderOpts &o, const PictureOpts &p)
-    : _fs_in(fs_in), _fs_out(fs_in >= 40e6 ? fs_in / 2 : fs_in), _decimate(fs_in >= 40e6), _picture(p) {
+FrontEnd::FrontEnd(double fs_in, double shift_hz, FrameSink sink, const DecoderOpts &opts, const PictureOpts &p)
+    : _fs_in(fs_in),
+      _fs_out(fs_in < kAliasBelowHz ? kAliasOutHz : fs_in >= 40e6 ? fs_in / 2 : fs_in),
+      _decimate(fs_in >= 40e6),
+      _alias(fs_in < kAliasBelowHz),
+      _picture(p) {
   for (int i = 0; i < kHb; i++) {
     const int k = i - kHb / 2;
     const double w = 0.5 - 0.5 * std::cos(2 * M_PI * (i + 0.5) / kHb);
@@ -874,13 +879,17 @@ FrontEnd::FrontEnd(double fs_in, double shift_hz, FrameSink sink, const DecoderO
     _wr.assign(kHb + kTab, 0.f);
     _wi.assign(kHb + kTab, 0.f);
   }
+  const DecoderOpts &o = opts;
   _dec = new Decoder(_fs_out, std::move(sink), o, _picture);
-  // (the filter goes by the hold's measure of the sync's noise: without the hold there is none)
-  if (o.channel_filter && o.hold) _chan = new ChannelFilter(_fs_out, fs_in, shift_hz, o.channel_filter_in);
+  if (_alias) _unwrap = new AliasUnwrap(static_cast<float>(fs_in / 1e6));
+  // (the filter goes by the hold's measure of the sync's noise: without the hold there is none; not on the alias
+  // path, whose carrier the filter would look for in a spectrum that is folded)
+  if (o.channel_filter && o.hold && !_alias) _chan = new ChannelFilter(_fs_out, fs_in, shift_hz, o.channel_filter_in);
   set_shift(shift_hz);
 }
 
 FrontEnd::~FrontEnd() {
+  delete _unwrap;
   delete _chan;
   delete _dec;
 }

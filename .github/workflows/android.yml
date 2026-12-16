@@ -26,7 +26,8 @@ jobs:
     env:
       APK_DIR: android/app/build/outputs/apk/release
       # the release key's certificate (docs/development.md: Releases)
-      RELEASE_CERT_SHA256: 0a10cad4783778bbb6e56f4b90f468e5b5185e8032d6a8f11251208969146827
+      # (a fork sets its own key's certificate as the repository variable RELEASE_CERT_SHA256)
+      RELEASE_CERT_SHA256: ${{ vars.RELEASE_CERT_SHA256 || '0a10cad4783778bbb6e56f4b90f468e5b5185e8032d6a8f11251208969146827' }}
     steps:
       - uses: actions/checkout@v4
         with:

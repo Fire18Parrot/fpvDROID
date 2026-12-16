@@ -3,6 +3,7 @@
 //   kp_live --watch 5769 [--frames]         watch one frequency (MHz); --hdz: as HDZero (960 x 720 frames)
 //   kp_live --test 1 60                     stream test: rate_sel (1 = 40 MS/s, 2 = 20 MS/s), seconds
 //   kp_live --sweep 5635 5955               the spectrum page's sweep (MHz): the band picture every second
+//   --eu: an RTL8812EU (USB 2, 5 MS/s: scan, sweep and watch work as the app's), --grey: its black and white mode
 //   options: --offset-tune (hardware centre beside the pilot), --diversity (antennas A + B combined; their numbers
 //   printed every second), --best (the cleaner of A and B alone, the same numbers), --msps 20 (watch at 20 MS/s
 //   instead of 40), --comb (comb filter), --smooth (lines)
@@ -18,6 +19,8 @@
 #include <string>
 #include <thread>
 
+#include <unistd.h>
+
 #include "log.h"
 #include "radio.h"
 #include "resample.h"
@@ -30,6 +33,7 @@ int main(int argc, char **argv) {
   double mhz = 5769, secs = 60, lo = 5635, hi = 5955;
   int rate = 1, watch_rate = 1;
   bool frames = false, offset = false;
+  int pid = 0xb812;
   Kind kind = Kind::Analog;
   Diversity diversity = Diversity::Off;
   PictureOpts pic;
@@ -41,6 +45,8 @@ int main(int argc, char **argv) {
     else if (k == "--sweep" && i + 2 < argc) { mode = "sweep"; lo = std::atof(argv[++i]); hi = std::atof(argv[++i]); }
     else if (k == "--frames") frames = true;
     else if (k == "--hdz") kind = Kind::Hdz;
+    else if (k == "--eu") pid = 0xa81a;
+    else if (k == "--grey") pic.grey = true;
     else if (k == "--offset-tune") offset = true;
     else if (k == "--diversity") diversity = Diversity::Combine;
     else if (k == "--best") diversity = Diversity::Best;
@@ -55,13 +61,25 @@ int main(int argc, char **argv) {
       return 2;
     }
   }
+  // The pictures go down their own copy of stdout: the adapter's library writes its log lines to stdout, and a few
+  // bytes of text ahead of the first picture shift every pixel after it (a tint, and the picture wrapped sideways).
+  FILE *out = stdout;
+  if (frames) {
+    const int fd = dup(STDOUT_FILENO);
+    out = fd >= 0 ? fdopen(fd, "wb") : nullptr;
+    if (!out) {
+      std::fprintf(stderr, "cannot keep stdout for the pictures\n");
+      return 1;
+    }
+    dup2(STDERR_FILENO, STDOUT_FILENO);
+  }
   std::signal(SIGINT, [](int) { g_stop = true; });
   std::signal(SIGTERM, [](int) { g_stop = true; });
   std::signal(SIGPIPE, [](int) { g_stop = true; });
   Radio radio([&](const Frame &f) {
     if (frames && f.finished()) {  // (with --strips: once a picture's last strip is in)
-      std::fwrite(f.data, 1, static_cast<size_t>(f.width) * f.height * 4, stdout);
-      std::fflush(stdout);
+      std::fwrite(f.data, 1, static_cast<size_t>(f.width) * f.height * 4, out);
+      std::fflush(out);
     }
   });
   // the radio's debug switches (radio.h), as environment variables here: read once, before the radio has any threads
@@ -76,7 +94,7 @@ int main(int argc, char **argv) {
     hdz::Resampler::set_default(std::string(e) == "half" ? hdz::Resampler::Arithmetic::Half
                                                           : hdz::Resampler::Arithmetic::Float);
   try {
-    radio.open(-1);
+    radio.open(-1, pid);
   } catch (const std::exception &e) {
     std::fprintf(stderr, "open failed: %s\n", e.what());
     return 1;

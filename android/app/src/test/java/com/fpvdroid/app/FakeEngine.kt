@@ -340,6 +340,13 @@ class FakeEngine : Engine, Recorder {
         return (offset != on).also { offset = on }
     }
 
+    private var tuneOff = 0.0
+
+    @Synchronized override fun setTuneOffset(hz: Double): Boolean {
+        if (hz != 0.0) rec("setTuneOffset", hz)  // (recorded when used, as the black and white picture is)
+        return (tuneOff != hz).also { tuneOff = hz }
+    }
+
     @Synchronized override fun setPicture(comb: Boolean, smoothLines: Boolean, strips: Boolean, grey: Boolean) =
         if (grey) rec("setPicture", comb, smoothLines, strips, grey) else rec("setPicture", comb, smoothLines, strips)
 

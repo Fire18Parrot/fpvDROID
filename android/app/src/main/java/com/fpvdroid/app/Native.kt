@@ -60,6 +60,7 @@ interface Engine {
     fun setHdzHide(on: Boolean)
     /** Hardware centre beside the channel (off the chip's DC point). */
     fun setOffsetTuning(on: Boolean): Boolean
+    fun setTuneOffset(hz: Double): Boolean  // USB 2 adapters: the watch this far off the pilot
     /**
      * What the chip's DC filter does to a picture with the DC point in it, undone in the samples
      * (native/dsp/dc_restore.h). At once. Off: the samples as they came, and the work saved.
@@ -163,6 +164,7 @@ object Native : Engine {
     external override fun setOsd(on: Boolean)
     external override fun setHdzHide(on: Boolean)
     external override fun setOffsetTuning(on: Boolean): Boolean
+    external override fun setTuneOffset(hz: Double): Boolean
     external override fun setBlindSpotRepair(on: Boolean)
     external override fun setPicture(comb: Boolean, smoothLines: Boolean, strips: Boolean, grey: Boolean)
     external override fun latency(): String

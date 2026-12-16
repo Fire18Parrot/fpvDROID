@@ -94,6 +94,7 @@ class Settings(private val prefs: SharedPreferences) {
     var offsetTune by pref("offset_tune", true)
     var blindSpotRepair by pref("blind_spot_repair", true) // what the chip's blind spot does, undone in the samples
     var gainAuto by pref("gain_auto", true)                  // the gain left to the radio (native/radio/gain_control.h)
+    var tuneOffsetMhz by pref("tune_offset_mhz", 0f)         // USB 2 adapters: the watch this far off the pilot (MHz)
     var gainDb by pref("gain_db", 30f)                       // when it is not: 0..GAIN_MAX
     // spectrum: whose channels it marks (Plans)
     var spectrumSystem by pref("spectrum_marks", ChannelSystem.ANALOG)

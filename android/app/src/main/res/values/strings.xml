@@ -129,6 +129,8 @@
     <string name="gain_detail">Automatic adjusts gain when the transmitter overpowers the receiver. Manual holds the gain you set</string>
     <string name="gain_manual">Manual</string>
     <string name="manual_gain">Manual gain</string>
+    <string name="tune_offset">Tuning offset (RTL8812EU)</string>
+    <string name="mhz_offset">%1$+d MHz</string>
 
     <!-- The figures at the foot of the Signal tab, joined by " · ":
          USB 3 · 40 MS/s · gain 30 dB · processing 46% · 0 dropped · 0 restarts -->

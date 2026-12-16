@@ -233,11 +233,23 @@ bool Radio::set_offset_tuning(bool on) {
   return true;
 }
 
+bool Radio::set_tune_offset(double hz) {
+  std::lock_guard<std::mutex> l(_m);
+  if (_tune_off == hz) return false;
+  _tune_off = hz;
+  return _narrow;
+}
+
 void Radio::tune(double hz, int rate_sel, bool watching, Kind kind) {
   wsdr::RxSettings s = _rx->settings();
-  s.freq = hz;
   {
     std::lock_guard<std::mutex> l(_m);
+    // (the watch's frequency stays the pilot's: the app's channel; the chip is given the one beside it)
+    if (_narrow && watching && kind == Kind::Analog && _tune_off != 0) {
+      KP_LOGI("radio: tuned %+.1f MHz off the pilot", _tune_off / 1e6);
+      hz += _tune_off;
+    }
+    s.freq = hz;
     // recomputed on every watching tune, so a 20 MS/s fallback gets the centre for its own rate. Not for HDZero: its
     // 23 MHz would reach past the stream's flat band
     s.centre = watching && kind == Kind::Analog && _offset ? offset_centre(hz, wsdr::Receiver::rate_of(rate_sel)) : 0;

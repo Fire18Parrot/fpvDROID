@@ -297,7 +297,8 @@ class MainActivity : Activity(), MenuView.Listener, UsbLink.Events {
         val gain = engine.setGain(if (settings.gainAuto) -1.0 else settings.gainDb.toDouble())
         engine.setDiversity(settings.diversity.code)
         engine.setBlindSpotRepair(settings.blindSpotRepair)
-        return engine.setOffsetTuning(settings.offsetTune) || rate || gain
+        val off = engine.setTuneOffset(settings.tuneOffsetMhz * 1e6)
+        return engine.setOffsetTuning(settings.offsetTune) || rate || gain || off
     }
 
     /**

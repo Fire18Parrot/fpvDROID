@@ -249,6 +249,10 @@ JNIEXPORT void JNICALL Java_com_fpvdroid_app_Native_setBlindSpotRepair(JNIEnv *,
   if (g_radio) g_radio->set_blind_spot_repair(on);
 }
 
+JNIEXPORT jboolean JNICALL Java_com_fpvdroid_app_Native_setTuneOffset(JNIEnv *, jclass, jdouble hz) {
+  return g_radio && g_radio->set_tune_offset(hz);
+}
+
 JNIEXPORT jboolean JNICALL Java_com_fpvdroid_app_Native_setOffsetTuning(JNIEnv *, jclass, jboolean on) {
   return g_radio && g_radio->set_offset_tuning(on);
 }

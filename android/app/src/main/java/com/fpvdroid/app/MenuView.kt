@@ -203,6 +203,8 @@ class MenuView(ctx: Context, private val s: Settings, private val on: Listener) 
     private lateinit var offsetRow: SettingRow
     private lateinit var gainRow: SettingRow
     private lateinit var gainPicker: Segmented
+    private var offsetApplied = s.tuneOffsetMhz
+    private lateinit var offsetRow: SettingRow
     private var gainApplied = s.gainDb   // the manual gain the radio was last told
     private lateinit var gainDivider: View
     private val stats = label(ctx, "", 12.5f, Skin.TEXT_2)
@@ -803,12 +805,26 @@ class MenuView(ctx: Context, private val s: Settings, private val on: Listener) 
                 }
             }.apply { spoken = { str(R.string.db, it.roundToInt()) } }.sized(dpi(216f)))
         p.addView(gainRow)
+        p.addView(divider(context))
+        // (a new tuning interrupts the picture: told once, when the finger lifts)
+        offsetRow = SettingRow(context, str(R.string.tune_offset), offsetWords(),
+            Slider(context, -10f, 10f, s.tuneOffsetMhz, 0f) { v, done ->
+                s.tuneOffsetMhz = v.roundToInt().toFloat()
+                offsetRow.detailView.text = offsetWords()
+                if (done && s.tuneOffsetMhz != offsetApplied) {
+                    offsetApplied = s.tuneOffsetMhz
+                    on.onSignal()
+                }
+            }.apply { spoken = { str(R.string.mhz_offset, it.roundToInt()) } }.sized(dpi(216f)))
+        p.addView(offsetRow)
         showGainRow()
         p.addView(divider(context))
         stats.setLineSpacing(dp(3f), 1f)
         p.addView(stats, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpi(12f) })
         return p
     }
+
+    private fun offsetWords() = str(R.string.mhz_offset, s.tuneOffsetMhz.roundToInt())
 
     private fun gainWords() = str(R.string.db, s.gainDb.roundToInt())
 

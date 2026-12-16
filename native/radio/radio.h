@@ -106,6 +106,10 @@ public:
   // nothing: the stream is only +-10 MHz wide, the video has to stay in its middle, and the centre stays the
   // grid point nearest the pilot (at most 2.5 MHz from it). Off by default.
   bool set_offset_tuning(bool on);
+  // A USB 2 adapter (RTL8812EU): the watch is tuned this far off the pilot (Hz, either side). Its 5 MS/s stream folds
+  // the channel into 5 MHz without a filter, and where the folds fall moves with the tuning; a VTX can look cleaner a
+  // few MHz off. True: that is a change, which the next watch takes up. Ignored by the other adapters.
+  bool set_tune_offset(double hz);
   // The hardware centre off-centre tuning picks for a pilot at hz, streaming at fs.
   static double offset_centre(double hz, double fs);
   // Two-antenna video (diversity.h). Takes effect at once (no retune; HDZero starts its decoder again, which locks
@@ -261,6 +265,7 @@ private:
   Mode _mode = Mode::Idle;
   uint64_t _mode_epoch = 0;  // bumped on every mode change; the DSP thread restarts its state
   double _watch_hz = 0, _req_hz = 0;
+  double _tune_off = 0;  // set_tune_offset(), under _m
   int _req_rate = 1;
   int _watch_rate = 1;
   Kind _watch_kind = Kind::Analog;   // what the watch decodes

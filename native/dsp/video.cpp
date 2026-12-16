@@ -42,8 +42,9 @@ namespace kp {
 class Decoder {
 public:
   // picture: the switches, which whoever owns the decoder may change at any time (FrontEnd::set_picture)
-  Decoder(double fs, FrameSink sink, const DecoderOpts &o, const std::atomic<PictureOpts> &picture)
-      : fs(fs), sink(std::move(sink)), o(o), picture(picture), levels(fs, o.follow_levels), filter_colour(fs),
+  Decoder(double fs, FrameSink sink, PictureKeeper keep, const DecoderOpts &o,
+          const std::atomic<PictureOpts> &picture)
+      : fs(fs), sink(std::move(sink)), keep(std::move(keep)), o(o), picture(picture), levels(fs, o.follow_levels), filter_colour(fs),
         drawer(o.width, fs, filter_colour), sep(fs, o.width, filter_colour), burst(o.hold), filt(fs, o.colour),
         snap(filt), flip(fs), hold(fs, o.coast ? o.coast_s : 0) {
     acq.resize(static_cast<size_t>(fs * kAcqS));
@@ -134,6 +135,7 @@ public:
 private:
   double fs;
   FrameSink sink;
+  PictureKeeper keep;
   DecoderOpts o;
   const std::atomic<PictureOpts> &picture;
   PictureOpts pic;  // ... as of the start of the line being received (refresh_switches)
@@ -191,7 +193,9 @@ private:
   uint64_t acq_missed = 0;  // fpvDROID: acquisitions that found nothing, and the mean of the last one's stretch (MHz):
   float acq_mean = 0;       // where the signal lies, for the channel filter (channel_filter.h)
   UpsideDown flip;  // fpvDROID: while the lock is poor, is the signal plainly the other way up? (acquire.h)
-  std::vector<uint8_t> fieldA, fieldB, frame;
+  std::vector<uint8_t> fieldA, fieldB;
+  PictureBuffer frame;         // the picture being drawn
+  PictureBuffer frame_before;  // the picture before, while the keeper has it and this one is not whole (emit_frame)
   Deinterlacer deint;
   bool haveA = false, haveB = false;
   int cur_field = -1;
@@ -391,7 +395,8 @@ private:
     hold.set_std(T);
     fieldA.assign(static_cast<size_t>(o.width) * s.window.lines * 4, 0);
     fieldB = fieldA;
-    frame.assign(static_cast<size_t>(o.width) * s.window.frame_lines() * 4, 0);
+    frame_before.reset();
+    frame = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(o.width) * s.window.frame_lines() * 4, 0);
     row_t.assign(s.window.lines, 0);
     part_y = 0;
     filters_change([&] { filt.set_std(s); });
@@ -626,8 +631,8 @@ private:
     if (y1 <= part_y) return;
     const bool upper = cur_field == 1;
     const uint8_t *f = (upper ? fieldB : fieldA).data();
-    if (pic.smooth_lines) deint.smooth(f, upper, W, A, frame.data(), part_y, y1);
-    else double_lines(f, W, A, frame.data(), part_y, y1);
+    if (pic.smooth_lines) deint.smooth(f, upper, W, A, frame->data(), part_y, y1);
+    else double_lines(f, W, A, frame->data(), part_y, y1);
     const int y0 = part_y;
     part_y = y1;
     emit_frame(y0, y1, times_of(y0, y1));
@@ -654,14 +659,24 @@ private:
   void field_done() { put_part(std_->window.frame_lines()); }
   // A frame woven from two fields (not DecoderOpts::fields)
   void emit(const std::vector<uint8_t> &a, const std::vector<uint8_t> &b) {
-    weave(a.data(), b.data(), o.width, std_->window.lines, frame.data());
+    weave(a.data(), b.data(), o.width, std_->window.lines, frame->data());
     emit_frame(0, std_->window.frame_lines(), {});
   }
-  // The frame to the sink, its lines [y0, y1) new
+  // The frame to the sink, its lines [y0, y1) new; a finished picture then to the keeper
   void emit_frame(int y0, int y1, const LineTimes &t) {
     const int H = std_->window.frame_lines();
-    if (y1 >= H) frames_out++;
-    if (sink) sink(Frame{frame.data(), o.width, H, y0, y1, t});
+    const bool done = y1 >= H;
+    if (done) {
+      frames_out++;
+      frame_before.reset();  // all of its lines are this picture's
+    }
+    if (!sink) return;
+    const Frame f{frame->data(), o.width, H, y0, y1, t, frame_before ? frame_before->data() : nullptr};
+    sink(f);
+    if (!done || !keep) return;
+    PictureBuffer drawn = frame;
+    keep(f, frame);
+    if (frame != drawn) frame_before = std::move(drawn);  // kept: the next picture's lines below come from it
   }
 
   // The line in hand is closed, and the next begins at next_start. moved: its sync was at other levels than the
@@ -862,7 +877,8 @@ private:
 };
 
 // ---- front end: its two halves made, and decode()'s (demod()'s is in demod.cpp) --------------------------
-FrontEnd::FrontEnd(double fs_in, double shift_hz, FrameSink sink, const DecoderOpts &opts, const PictureOpts &p)
+FrontEnd::FrontEnd(double fs_in, double shift_hz, FrameSink sink, const DecoderOpts &opts, const PictureOpts &p,
+                   PictureKeeper keep)
     : _fs_in(fs_in),
       _fs_out(fs_in < kAliasBelowHz ? kAliasOutHz : fs_in >= 40e6 ? fs_in / 2 : fs_in),
       _decimate(fs_in >= 40e6),
@@ -880,7 +896,7 @@ FrontEnd::FrontEnd(double fs_in, double shift_hz, FrameSink sink, const DecoderO
     _wi.assign(kHb + kTab, 0.f);
   }
   const DecoderOpts &o = opts;
-  _dec = new Decoder(_fs_out, std::move(sink), o, _picture);
+  _dec = new Decoder(_fs_out, std::move(sink), std::move(keep), o, _picture);
   if (_alias) _unwrap = new AliasUnwrap(static_cast<float>(fs_in / 1e6));
   // (the filter goes by the hold's measure of the sync's noise: without the hold there is none; not on the alias
   // path, whose carrier the filter would look for in a spectrum that is folded)

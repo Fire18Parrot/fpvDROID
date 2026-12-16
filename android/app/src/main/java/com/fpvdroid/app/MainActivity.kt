@@ -23,6 +23,7 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.Toast
 import com.fpvdroid.app.RadioStatus.Mode
 import java.io.File
 import kotlin.math.abs
@@ -48,12 +49,14 @@ class MainActivity : Activity(), MenuView.Listener, UsbLink.Events {
     private val ui = Handler(Looper.getMainLooper())
     private val engine = Engine.get()
     private lateinit var settings: Settings
+    private val words = StatusWords(this)
+    private lateinit var dvr: DvrControl
     private lateinit var link: UsbLink
 
     private lateinit var root: FrameLayout
     private lateinit var video: SurfaceView
     private lateinit var menu: MenuView
-    private lateinit var hint: MenuHint
+    private lateinit var hint: PictureButton
     /**
      * The menu opened itself, because there was no picture to show and a reason to give (the adapter gone, a
      * radio being started again): it closes itself when the picture is back, unless it has been touched since.
@@ -110,10 +113,22 @@ class MainActivity : Activity(), MenuView.Listener, UsbLink.Events {
     private val testResults = mutableListOf<String>()
     private var testRequested = false
 
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(base)
+        drawLargerOnATablet()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         settings = Settings(this)
+        dvr = DvrControl(engine, Recorder.get(this), settings, ui, finished = { result ->
+            if (foreground) {
+                toast(result)
+                refresh()
+            }
+        }, refused = { why -> toast(why ?: getString(R.string.dvr_cannot_start)) },
+            encodersFound = { menu.setDvrFormats(it) }, clipsCounted = { menu.setDvrClips(it) })
         engine.init(dataDir().absolutePath + "/fpvdroid.log")
         engine.log("start, ${Build.MANUFACTURER} ${Build.MODEL} Android ${Build.VERSION.RELEASE}")
         phone = PhoneState(this, engine::log)
@@ -125,6 +140,7 @@ class MainActivity : Activity(), MenuView.Listener, UsbLink.Events {
         loadOsdFont()
         engine.setBackdrop(true, true)
         buildUi()
+        dvr.findEncoders()
         matchDisplay()   // Max screen Hz holds the display's fastest mode with or without a picture
         link = UsbLink(this, engine, this)
         handleIntent(intent)
@@ -201,6 +217,7 @@ class MainActivity : Activity(), MenuView.Listener, UsbLink.Events {
         ui.post(poll)
         getSystemService(DisplayManager::class.java)?.registerDisplayListener(displayWatch, ui)
         tellRefresh()   // it may have changed while the app was away
+        dvr.countClips()
         if (!link.started) {
             // the adapter was let go in the background: it takes a few seconds to come back (onRadioUp then
             // tunes), and until then the menu says so instead of a black screen saying nothing
@@ -248,6 +265,7 @@ class MainActivity : Activity(), MenuView.Listener, UsbLink.Events {
     }
 
     override fun onDestroy() {
+        dvr.close()
         ui.removeCallbacksAndMessages(null)
         link.stop()
         super.onDestroy()
@@ -354,6 +372,7 @@ class MainActivity : Activity(), MenuView.Listener, UsbLink.Events {
         if (link.state != UsbLink.State.RUNNING || testRunning) return
         val hz = channelHz()
         if (hz <= 0) return
+        dvr.tuned(newFeed = fresh || settings.hdzero)
         noVideoFound = false
         scanOnReturn = false   // a channel has been chosen since: no scan is owed any more
         engine.watch(hz, fresh, settings.hdzero)
@@ -418,6 +437,8 @@ class MainActivity : Activity(), MenuView.Listener, UsbLink.Events {
         if (mode == Mode.SWEEP) startSweep()   // the sweep moves to the new span
     }
 
+    override fun onDvrTab() = dvr.countClips()
+
     override fun onScan() {
         if (link.state != UsbLink.State.RUNNING || testRunning) return
         scanOnReturn = false
@@ -433,6 +454,16 @@ class MainActivity : Activity(), MenuView.Listener, UsbLink.Events {
         applyView()
         applyBrightness()
     }
+
+    override fun onRecord() {
+        dvr.toggle(watchingAnalog())
+        refresh()
+    }
+
+    private fun watchingAnalog() = foreground && mode == Mode.WATCH && !settings.hdzero
+
+    /** What the DVR has to say ([dvr]). */
+    private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
 
     override fun onPicture() = applyPicture()
 
@@ -538,7 +569,9 @@ class MainActivity : Activity(), MenuView.Listener, UsbLink.Events {
     private fun refresh() {
         if (!::menu.isInitialized) return
         val running = link.state == UsbLink.State.RUNNING
-        val st = if (running) radioState() else linkState()
+        val base = if (running) radioState() else linkState()
+        dvr.update(base.analogStd, watchingAnalog())
+        val st = base.copy(record = dvr.state)
         applyView()   // the picture's shape, as the status just said it, on the system picked
         // closed, the menu still shows its status line over the picture
         menu.render(if (running && menu.showsSpectrum) st.copy(spectrum = spectrum()) else st)
@@ -550,28 +583,12 @@ class MainActivity : Activity(), MenuView.Listener, UsbLink.Events {
         return Spectrum.parse(engine.spectrum(lo * 1e6, hi * 1e6))
     }
 
-    private fun linkState(): MenuState = linkHeadline().let { st ->
+    private fun linkState(): MenuState = words.link(link).let { st ->
         // trouble: the Signal tab says it again, with the radio's own words for what went wrong (the status line
         // keeps to plain words, and a small screen may cut even those short)
         if (st.tone == Tone.WARN || st.tone == Tone.ERROR)
             st.copy(stats = listOf(st.detail, link.cause).filter { it.isNotEmpty() }.joinToString("\n"))
         else st
-    }
-
-    private fun linkHeadline(): MenuState = when (link.state) {
-        UsbLink.State.NO_ADAPTER -> MenuState(Tone.IDLE, "No adapter", "Plug the Wi-Fi adapter into the phone's USB port.")
-        UsbLink.State.PERMISSION -> MenuState(Tone.BUSY, "Allow USB access", "Android is asking whether fpvDROID may use the adapter.")
-        UsbLink.State.DENIED -> MenuState(Tone.WARN, "USB access denied", "fpvDROID can't use the adapter without it.", "Ask again")
-        UsbLink.State.SWITCHING -> MenuState(Tone.BUSY, "Switching to USB 3", "The adapter restarts itself. This takes a few seconds.")
-        UsbLink.State.OPENING -> MenuState(Tone.BUSY, "Starting the radio", link.message.ifEmpty { "About five seconds." })
-        UsbLink.State.REOPENING -> MenuState(Tone.BUSY, "Restarting the radio", link.message.ifEmpty { "A few seconds." })
-        UsbLink.State.WAITING -> MenuState(Tone.WARN, "Trying again", link.message, "Try now")
-        UsbLink.State.FAILED -> MenuState(Tone.ERROR, "Adapter problem", link.message, "Try again")
-        // (asked for USB 3 before and back without it: only plugging it in again makes the adapter try once more,
-        // which is what has brought a good cable's link back; trying again from here would change nothing)
-        UsbLink.State.USB2 -> if (link.switchSpent) MenuState(Tone.WARN, "USB 2 link", USB2_REPLUG_ADVICE)
-            else MenuState(Tone.WARN, "USB 2 link", "Video needs USB 3. Use a USB 3 OTG adapter or cable, with no hub.", "Try again")
-        UsbLink.State.RUNNING -> MenuState()
     }
 
     private fun radioState(): MenuState {
@@ -581,7 +598,7 @@ class MainActivity : Activity(), MenuView.Listener, UsbLink.Events {
         } catch (e: org.json.JSONException) {
             if (!statusBroken) engine.log("status: unreadable ($e)")
             statusBroken = true
-            return MenuState(Tone.BUSY, "Working", radioReady = !testRunning, found = found)
+            return MenuState(Tone.BUSY, getString(R.string.status_working), radioReady = !testRunning, found = found)
         }
         statusBroken = false
         link.check(st)
@@ -622,61 +639,40 @@ class MainActivity : Activity(), MenuView.Listener, UsbLink.Events {
         val overloaded = keepingUp.update(st, mode == Mode.WATCH, now)
         // in the log beside the radio's own status line of a watch, and through a stream test, which has none
         if (mode == Mode.WATCH || testRunning) phone.watching(now)
-        val dropped = st.streamDropped + st.queueDropped + st.decodeDropped   // lost anywhere on the way, for the Signal tab
 
-        val undecoded = st.undecodedMode?.let { undecodedModeAdvice(it) }
-        val name = channelAt(watchHz / 1e6)?.name
-        val where = (if (st.hdzero) "HDZero " else "") + (if (name != null) "$name · " else "") +
-            "${(watchHz / 1e6).roundToInt()} MHz"   // finite: RadioStatus
-        val stats = buildString {
-            append(if (st.usb3) "USB 3" else "USB 2")
-            if (st.watchMsps > 0) append(" · %.0f MS/s".format(st.watchMsps))
-            if (st.fallback) append(" (40 kept dropping out)")
-            if (st.watchMsps > 0 && st.gainAuto) append(" · gain %.0f dB".format(st.gainDb))
-            append(" · processing %.0f%%".format(st.load * 100))
-            append(" · $dropped dropped · ${st.restarts} restarts")
-            if (mode == Mode.WATCH && locked) pictureDelay()?.let { append("\n").append(it) }
-            st.antennas?.let { a ->
-                val each = "\nAntenna A %.0f dB · B %.0f dB".format(a.snrA, a.snrB)
-                when (a.diversity) {
-                    // (HDZero combines carrier by carrier, in its decoder: there is no figure for the two together)
-                    Diversity.COMBINE -> append(each).append(if (st.hdzero) " · combined" else " · together %.0f dB".format(a.snrC))
-                    Diversity.BEST -> append(each).append(" · using ").append(if (a.active == 1) "B" else "A")
-                    Diversity.OFF -> {}
-                }
-            }
-        }
+        val undecoded = st.undecodedMode?.let { getString(R.string.undecoded_mode_advice, it) }
+        val where = words.channel(channelAt(watchHz / 1e6)?.name, watchHz / 1e6, st.hdzero)
+        val stats = words.figures(st, if (mode == Mode.WATCH && locked) pictureDelay() else null)
         val base = MenuState(radioReady = !testRunning, scanning = mode == Mode.SCAN, scanStep = st.scanStep,
             scanSteps = st.scanSteps, found = found, scanFoundNothing = noVideoFound, stats = stats,
-            locked = mode == Mode.WATCH && locked, sweeping = mode == Mode.SWEEP)
+            locked = mode == Mode.WATCH && locked, sweeping = mode == Mode.SWEEP,
+            analogStd = if (mode == Mode.WATCH && locked) v?.analog else null)
         return when (mode) {
-            Mode.SCAN -> base.copy(tone = Tone.BUSY, headline = "Scanning", detail = "Looking for video on every channel.")
-            Mode.SWEEP -> base.copy(tone = Tone.BUSY, headline = "Spectrum", detail = "Picture paused while sweeping.")
-            Mode.TEST -> base.copy(tone = Tone.BUSY, headline = "USB test", detail = st.test?.let {
-                "%.0f MS/s · %.0f s\n%d of %d blocks · %d gaps · %d restarts".format(it.rateMsps, it.seconds,
-                    it.banks, it.expected, it.seqGaps, it.restarts)
-            } ?: "Starting…")
+            Mode.SCAN -> base.copy(tone = Tone.BUSY, headline = getString(R.string.status_scanning),
+                detail = getString(R.string.status_scanning_detail))
+            Mode.SWEEP -> base.copy(tone = Tone.BUSY, headline = getString(R.string.status_sweeping),
+                detail = getString(R.string.status_sweeping_detail))
+            Mode.TEST -> base.copy(tone = Tone.BUSY, headline = getString(R.string.status_usb_test), detail = st.test?.let {
+                getString(R.string.status_usb_test_detail, it.rateMsps, it.seconds, it.banks, it.expected, it.seqGaps, it.restarts)
+            } ?: getString(R.string.status_starting))
             Mode.WATCH -> when {
                 // the VTX says it is in a mode the decoder does not take: no picture will come, whatever else is so
                 undecoded != null -> base.copy(tone = Tone.WARN, headline = where, detail = undecoded,
                     stats = "$undecoded\n$stats")
                 // again on the Signal tab (a small screen may cut the status line short), where the sample rate is
-                overloaded && st.hdzero -> base.copy(tone = Tone.WARN, headline = where, detail = HDZERO_OVERLOAD_ADVICE,
-                    stats = "$HDZERO_OVERLOAD_ADVICE\n$stats")
-                overloaded -> base.copy(tone = Tone.WARN, headline = where, detail = OVERLOAD_ADVICE,
-                    stats = "$OVERLOAD_ADVICE Or set Sample rate to 20.\n$stats")
-                locked -> base.copy(tone = Tone.LIVE, headline = where, detail = buildString {
-                    append(v?.std ?: "")
-                    if (v?.colour == false) append(" · black and white")
-                    append(" · %.0f fps".format(v?.fps ?: 0.0))
-                    st.snrDb?.let { append(" · %.0f dB".format(it)) }
-                })
-                noVideoFound -> base.copy(tone = Tone.BUSY, headline = where,
-                    detail = "Scan found no video. Still looking on this channel…")
-                else -> base.copy(tone = Tone.BUSY, headline = where, detail = "Looking for a picture…")
+                overloaded && st.hdzero -> getString(R.string.hdzero_overload_advice).let { advice ->
+                    base.copy(tone = Tone.WARN, headline = where, detail = advice, stats = "$advice\n$stats")
+                }
+                overloaded -> getString(R.string.overload_advice).let { advice ->
+                    base.copy(tone = Tone.WARN, headline = where, detail = advice,
+                        stats = "$advice ${getString(R.string.overload_rate_advice)}\n$stats")
+                }
+                v != null && locked -> base.copy(tone = Tone.LIVE, headline = where, detail = words.picture(v, st.snrDb))
+                noVideoFound -> base.copy(tone = Tone.BUSY, headline = where, detail = getString(R.string.status_still_looking))
+                else -> base.copy(tone = Tone.BUSY, headline = where, detail = getString(R.string.status_looking))
             }
-            Mode.IDLE, null -> base.copy(tone = Tone.IDLE, headline = "Ready",
-                detail = if (noVideoFound) "Scan found no video. Pick a channel or scan again." else "Pick a channel, or scan.")
+            Mode.IDLE, null -> base.copy(tone = Tone.IDLE, headline = getString(R.string.status_ready),
+                detail = getString(if (noVideoFound) R.string.status_ready_nothing_found else R.string.status_ready_detail))
         }
     }
 
@@ -788,18 +784,10 @@ class MainActivity : Activity(), MenuView.Listener, UsbLink.Events {
     /**
      * How old the picture is on screen, for the Signal tab: from the adapter taking its top and bottom lines to the
      * display showing them, or, where the display does not say when it shows a frame, to the frame being handed
-     * to it. null: nothing measured.
+     * to it. null: the radio does not say.
      */
-    private fun pictureDelay(): String? {
-        val d = try { PictureDelay.parse(engine.latency()) } catch (e: org.json.JSONException) { return null }
-        // as far along as the display lets it be measured
-        val (ends, how) = d.shown?.let { it to "" }
-            ?: d.expected?.let { it to if (d.front) ", drawn straight to the screen" else "" }
-            ?: d.queued?.let { it to ", before the display" }
-            ?: return null
-        val hz = if (d.refreshHz > 0) " · %.0f Hz display".format(d.refreshHz) else ""
-        return "Picture delay %.0f ms at the top, %.0f at the bottom".format(ends.topMs, ends.bottomMs) + how + hz
-    }
+    private fun pictureDelay(): PictureDelay? =
+        try { PictureDelay.parse(engine.latency()) } catch (e: org.json.JSONException) { null }
 
     // ---------------------------------------------------------------------------------------- UI
     private fun dp(v: Float) = v * resources.displayMetrics.density
@@ -826,7 +814,7 @@ class MainActivity : Activity(), MenuView.Listener, UsbLink.Events {
         })
         root.addView(video, FrameLayout.LayoutParams(-1, -1))
 
-        hint = MenuHint(this).apply {
+        hint = PictureButton(this, getString(R.string.menu_button)).apply {
             alpha = 0f
             visibility = View.GONE
             setOnClickListener { openMenu() }
@@ -908,14 +896,6 @@ class MainActivity : Activity(), MenuView.Listener, UsbLink.Events {
     companion object {
         const val HINT_MS = 3000L
         const val BACKGROUND_CLOSE_MS = 30000L
-        /** Said while [KeepingUp] has the phone falling behind. */
-        const val OVERLOAD_ADVICE = "The phone can't keep up. Turn off Comb filter or Smooth lines, or set Diversity to Best or Off."
-        const val HDZERO_OVERLOAD_ADVICE = "The phone can't keep up with HDZero. Set Diversity to Best or Off."
-        /** Said on a USB 2 link that the adapter has already been asked to leave ([UsbLink.switchSpent]). */
-        const val USB2_REPLUG_ADVICE = "Video needs USB 3. ${UsbLink.REPLUG} If it is USB 2 again, use a USB 3 OTG adapter or cable, with no hub."
-        /** The VTX is in an HDZero [mode] ("1080p24") the decoder does not take (dsp/hdz/mode.h: the ones it does). */
-        fun undecodedModeAdvice(mode: String) =
-            "The VTX is in $mode, which fpvDROID can't show yet. Set it to 720p60, 1080p30 or one of its 540p modes."
 
         /** The activity whose SurfaceView the native screen is drawing on, by its token (main thread only). */
         private var surfaceOwner: Any? = null

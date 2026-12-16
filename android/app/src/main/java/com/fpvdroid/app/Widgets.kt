@@ -4,16 +4,20 @@ import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorFilter
 import android.graphics.Paint
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffXfermode
+import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.util.TypedValue
+import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -21,6 +25,8 @@ import android.view.animation.DecelerateInterpolator
 import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** The menu's look: white on dark panels over a black screen, one accent colour. */
@@ -48,6 +54,28 @@ object Skin {
         fun ch(shift: Int) = ((a ushr shift and 255) + ((b ushr shift and 255) - (a ushr shift and 255)) * u).roundToInt()
         return Color.argb(ch(24), ch(16), ch(8), ch(0))
     }
+}
+
+/**
+ * How much larger than on a phone everything is drawn on [screen]: 1 on a phone; on a tablet, as much as has the
+ * menu, laid out as on a phone ([MenuView.HEIGHT_DP] high and no narrower than [MenuView.LEAST_WIDTH_DP]), fill it
+ * with some room above and below, up to twice. (From Piroman1200/Analog-SDR-FPV PR 144.)
+ */
+fun uiScale(screen: Configuration): Float = min(
+    (screen.smallestScreenWidthDp - 32f) / MenuView.HEIGHT_DP,
+    max(screen.screenWidthDp, screen.screenHeightDp) / MenuView.LEAST_WIDTH_DP,
+).coerceIn(1f, 2f)
+
+/**
+ * Draws what this activity shows [uiScale] times larger, by raising its density: every dp and sp in it is then so
+ * much larger, the words' and the dialogs' too, and a tablet shows the phone's menu larger rather than a phone-sized
+ * one in the middle of its screen. On a phone nothing is changed. It has to be called from the activity's
+ * attachBaseContext (later, its sizes have been read), and the scale is then that for as long as the activity lives.
+ */
+fun ContextThemeWrapper.drawLargerOnATablet() {
+    val screen = baseContext.resources.configuration
+    val scale = uiScale(screen)
+    if (scale > 1f) applyOverrideConfiguration(Configuration().apply { densityDpi = (screen.densityDpi * scale).roundToInt() })
 }
 
 fun View.dp(v: Float): Float = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, resources.displayMetrics)
@@ -103,14 +131,64 @@ class PillButton(ctx: Context, text: String, private val primary: Boolean = fals
 }
 
 /**
- * The picture, small, at the foot of the menu's rail: a hole the native screen draws the picture into (or NO
- * SIGNAL), with nothing of its own but a hairline and the sign of a full-screen button. Tapping it closes the menu.
- * It makes the hole itself, as a SurfaceView does: it clears whatever was drawn under it (the rail's panel), so
- * that the window is see-through there, wherever the tile is laid out.
+ * The rail's panel: what [rounded] draws, with a rounded [hole] left out of it where the preview is, so that the
+ * window is see-through there and the native screen's picture shows. Nothing is cleared: the preview used to clear
+ * the panel under it (PorterDuff.CLEAR), which on a tablet was seen to turn the whole window white as a page
+ * scrolled (Piroman1200/Analog-SDR-FPV issue 149, PR 155).
+ */
+class RailPanel(private val color: Int, private val radius: Float, private val stroke: Int, strokeWidth: Int) : Drawable() {
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).also { it.color = color }
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).also {
+        it.color = stroke
+        it.style = Paint.Style.STROKE
+        it.strokeWidth = strokeWidth.toFloat()
+    }
+    private val panel = RectF()
+    private val hole = RectF()
+    private var holeRadius = 0f
+
+    /** Where the hole is, in the panel's own pixels, and its corners' radius. Drawn again only if that is news. */
+    fun hole(at: Rect, radius: Float) {
+        val to = RectF(at)
+        if (to == hole && radius == holeRadius) return
+        hole.set(to)
+        holeRadius = radius
+        invalidateSelf()
+    }
+
+    override fun onBoundsChange(bounds: Rect) {
+        panel.set(bounds)
+        panel.inset(strokePaint.strokeWidth / 2, strokePaint.strokeWidth / 2)   // the hairline inside the edge
+    }
+
+    override fun draw(c: Canvas) {
+        c.drawDoubleRoundRect(panel, radius, radius, hole, holeRadius, holeRadius, fillPaint)
+        c.drawRoundRect(panel, radius, radius, strokePaint)
+    }
+
+    override fun setAlpha(alpha: Int) {
+        fillPaint.alpha = Color.alpha(color) * alpha / 255
+        strokePaint.alpha = Color.alpha(stroke) * alpha / 255
+        invalidateSelf()
+    }
+
+    override fun setColorFilter(filter: ColorFilter?) {
+        fillPaint.colorFilter = filter
+        strokePaint.colorFilter = filter
+        invalidateSelf()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity() = PixelFormat.TRANSLUCENT
+}
+
+/**
+ * The picture, small, at the foot of the menu's rail: over the hole in the rail's panel ([RailPanel]) the native
+ * screen draws the picture into (or NO SIGNAL), with nothing of its own but a hairline and the sign of a full-screen
+ * button. Tapping it closes the menu.
  */
 class PreviewTile(ctx: Context) : View(ctx) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val clear = Paint(Paint.ANTI_ALIAS_FLAG).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR) }
     private val box = RectF()
     /** Its corners' radius: the rail's less the rail's padding, so that the two curves run side by side. */
     val radius: Float get() = dp(RADIUS_DP)
@@ -118,15 +196,13 @@ class PreviewTile(ctx: Context) : View(ctx) {
     init {
         isClickable = true
         isFocusable = true
-        contentDescription = "Close menu"
+        contentDescription = ctx.getString(R.string.close_menu)
         foreground = RippleDrawable(ColorStateList.valueOf(Color.argb(60, 255, 255, 255)), null, rounded(Color.WHITE, dp(RADIUS_DP)))
     }
 
     override fun onDraw(c: Canvas) {
         val w = width.toFloat()
         val h = height.toFloat()
-        box.set(0f, 0f, w, h)
-        c.drawRoundRect(box, radius, radius, clear)
         val half = dp(0.5f)
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = dp(1f)
@@ -159,22 +235,29 @@ class PreviewTile(ctx: Context) : View(ctx) {
     }
 }
 
-/** The one thing on screen when the picture is tapped: brings the menu back. */
-class MenuHint(ctx: Context) : TextView(ctx) {
+/** Controls drawn directly over live video share the Menu button's translucent surface and touch target.
+ * The minimum width suits Menu and Record. Longer labels and the recording indicator can use more room. */
+@SuppressLint("ViewConstructor")
+class PictureButton(ctx: Context, caption: String) : TextView(ctx) {
     init {
-        text = "MENU"
+        text = caption
+        setAllCaps(true)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
         typeface = Skin.MEDIUM
         letterSpacing = 0.22f
-        setTextColor(Color.WHITE)
+        setTextColor(ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
+            intArrayOf(Skin.TEXT_3, Color.WHITE)))
         gravity = Gravity.CENTER
         includeFontPadding = false
         isClickable = true
+        isFocusable = true
+        minWidth = dpi(132f)
+        minHeight = dpi(48f)
+        setPadding(dpi(18f), 0, dpi(18f), 0)
         background = RippleDrawable(ColorStateList.valueOf(Color.argb(60, 255, 255, 255)),
             rounded(Color.argb(150, 10, 12, 15), dp(24f), Color.argb(70, 255, 255, 255), dpi(1f)), rounded(Color.WHITE, dp(24f)))
     }
 
-    override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(dpi(132f), dpi(48f))
 }
 
 /** One choice out of a few, side by side; the white thumb slides to the chosen one. */
@@ -210,7 +293,7 @@ class Segmented(ctx: Context, private val labels: List<String>, selected: Int, p
     private var pressed = -1   // the segment under the finger, while it is down on one
 
     private fun describe() {
-        contentDescription = (if (label.isEmpty()) "" else "$label: ") + labels[selected]
+        contentDescription = if (label.isEmpty()) labels[selected] else context.getString(R.string.a11y_choice, label, labels[selected])
     }
 
     init { isClickable = true; isFocusable = true; describe() }
@@ -448,7 +531,7 @@ class Slider(
     var label = ""
         set(v) { field = v; contentDescription = v }
     /** The value in words ("85%"), for a screen reader. */
-    var spoken: (Float) -> String = { "${((it - min) / (max - min) * 100).roundToInt()}%" }
+    var spoken: (Float) -> String = { context.getString(R.string.percent, ((it - min) / (max - min) * 100).roundToInt()) }
 
     init { isFocusable = true }
 
@@ -508,7 +591,7 @@ class ChannelTile(ctx: Context) : View(ctx) {
     private var anim: ValueAnimator? = null
 
     var channel: Channel? = null
-        set(v) { field = v; contentDescription = v?.let { "${it.name}, ${it.mhz} megahertz" }; invalidate() }
+        set(v) { field = v; contentDescription = v?.let { context.getString(R.string.a11y_channel, it.name, it.mhz) }; invalidate() }
     var bars = 0
         set(v) { if (field != v) { field = v; invalidate() } }
     var chosen = false
@@ -572,7 +655,7 @@ class FoundChip(
     private val small = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Skin.REGULAR; textSize = sp(12.5f); color = Skin.TEXT_3 }
     private val box = RectF()
 
-    init { isClickable = true; contentDescription = if (note != null) "$title, $note" else title }
+    init { isClickable = true; contentDescription = if (note != null) ctx.getString(R.string.a11y_noted, title, note) else title }
 
     override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(
         (text.measureText(title) + if (note != null) small.measureText(note) + dp(36f) else dp(52f)).roundToInt(), dpi(36f))

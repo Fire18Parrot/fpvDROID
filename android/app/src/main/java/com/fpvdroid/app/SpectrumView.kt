@@ -72,6 +72,8 @@ class SpectrumView(ctx: Context) : View(ctx) {
     private var shaderTop = Float.NaN
     private var shaderBottom = Float.NaN
     private var topDb = 30f
+    /** The scale's lines (dB) below the highest [topDb], and what each says. */
+    private val dbLines = (10..50 step 10).map { it.toFloat() to ctx.getString(R.string.db, it) }
     /** The plan's channels in the span, each with the row of names it is in (see [names]); null: to be worked out. */
     private var names: List<Pair<Marker, Int>>? = null
 
@@ -187,12 +189,11 @@ class SpectrumView(ctx: Context) : View(ctx) {
         // dB lines, labelled at the right
         paint.color = Color.argb(14, 255, 255, 255)
         small.textAlign = Paint.Align.RIGHT
-        var db = 10f
-        while (db < topDb) {
+        for ((db, words) in dbLines) {
+            if (db >= topDb) break
             val y = yOf(db)
             c.drawRect(0f, y, w, y + max(1f, dp(0.5f)), paint)
-            c.drawText("${db.roundToInt()} dB", w - dp(10f), y - dp(4f), small)
-            db += 10f
+            c.drawText(words, w - dp(10f), y - dp(4f), small)
         }
         // the channels: a faint line each, brighter when in use or chosen
         for ((m, _) in names()) {
@@ -357,9 +358,17 @@ class SpectrumView(ctx: Context) : View(ctx) {
     private fun describe() {
         val sp = spectrum
         val used = onAir.filter { it.carrier.kind != SignalKind.WIFI }.map { it.spot.name }
-        contentDescription = "Spectrum, ${span.first} to ${span.second} megahertz, ${plan.title} channels. " +
-            (if (sp == null || sp.empty) "Nothing measured yet" else if (used.isEmpty()) "No signals" else "In use: ${used.joinToString()}") +
-            if (wifi.isEmpty()) "" else ". Wi-Fi: ${wifi.joinToString { it.label + if (it.active) ", in use" else ", idle" }}"
+        val r = context.resources
+        val said = when {
+            sp == null || sp.empty -> r.getString(R.string.a11y_spectrum_nothing)
+            used.isEmpty() -> r.getString(R.string.spectrum_no_signals)
+            else -> r.getString(R.string.a11y_spectrum_in_use, used.joinToString())
+        }
+        val networks = wifi.joinToString {
+            r.getString(R.string.a11y_noted, it.label, r.getString(if (it.active) R.string.wifi_in_use else R.string.wifi_idle))
+        }
+        contentDescription = r.getString(R.string.a11y_spectrum, span.first, span.second, plan.title) + " " + said +
+            if (wifi.isEmpty()) "" else ". " + r.getString(R.string.a11y_spectrum_wifi, networks)
     }
 
     companion object {

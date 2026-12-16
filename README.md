@@ -86,14 +86,14 @@ The app remembers your channel for next time.
   no picture then, and the status line says which mode the VTX is in.
 - The picture is shown at the aspect ratio the VTX says its camera has, as the goggles show it: 4:3, or 16:9 for a
   widescreen camera (1080p30 always is). The View tab's aspect ratio is for analog cameras.
-- The flight controller's OSD is drawn over the picture as the HDZero goggles lay it out (the Picture tab's HDZero
-  OSD turns it off). Over a 4:3 picture its characters are narrower than on the goggles, which draw it across their
-  whole 16:9 screen.
+- The flight controller's OSD is drawn over the picture as the HDZero goggles lay it out (the Picture tab's
+  HDZero: Show OSD turns it off). Over a 4:3 picture its characters are narrower than on the goggles, which draw
+  it across their whole 16:9 screen.
 - On a weak signal the picture keeps coming, more and more speckled, until the signal is really gone. Before
   kepyur's weak-signal fix the decoder froze about 8 dB earlier. Parts that are noise alone are left out, so the
   last good picture stays there. Blocks received too weakly to trust keep the picture before for a frame or two
   instead of flashing, which takes more than half the one-frame flashes out of a weak picture (the Picture tab's
-  HDZero hide bad blocks turns it off).
+  HDZero: Hide bad blocks turns it off).
 - With Vsync off the picture is drawn in strips as it is decoded, as analog's is: on kepyur's phone that brought the
   picture about 10 ms sooner (not measured with this app yet).
 - Diversity works with HDZero too: Combine joins the two antennas carrier by carrier, Best uses the stronger one
@@ -120,12 +120,12 @@ While you drag a slider on the View tab, the menu steps aside so you can judge t
 
 | Setting | What it does | Default |
 |---|---|---|
-| Comb filter | A sharper picture with no rainbow fringes on text and fine detail. Off saves processing | On |
-| Smooth lines | A steady picture with clean diagonals instead of stair steps | On |
+| Analog: Comb filter | A sharper picture with no rainbow fringes on text and fine detail. Off saves processing | On |
+| Analog: Smooth lines | A steady picture with clean diagonals instead of stair steps | On |
 | Max screen Hz | Holds the screen at its fastest refresh rate | On |
 | Vsync | Shows only complete pictures. Off, each part of the picture is drawn as soon as it is decoded | Off |
-| HDZero OSD | The flight controller's OSD over an HDZero picture | On |
-| HDZero hide bad blocks | Blocks of an HDZero picture received too weakly to trust keep the picture before for a frame or two, instead of flashing. Off saves processing | On |
+| HDZero: Show OSD | The flight controller's OSD over an HDZero picture | On |
+| HDZero: Hide bad blocks | Blocks of an HDZero picture received too weakly to trust keep the picture before for a frame or two, instead of flashing. Off saves processing | On |
 
 Neither of the first two adds delay.
 
@@ -150,7 +150,7 @@ Tested using a 240fps recording, glass to screen latency using a flashing LED
 
 ![The Signal tab, with Diversity on Combine](https://github.com/user-attachments/assets/0b162e6a-8b9e-4702-8bb0-486e0bf9b335)
 
-- Sample rate: 40 MS/s hears more of the channel, 20 MS/s is easier on the USB link. The app switches to 20 by
+- SDR sample rate: 40 MS/s hears more of the channel, 20 MS/s is easier on the USB link. The app switches to 20 by
   itself when 40 keeps dropping out.
 - Diversity uses both of the adapter's antennas. Combine adds them together, so a fade on one is covered by the
   other. Best uses whichever antenna is cleaner at the moment, for less processing, and switches between
@@ -163,6 +163,38 @@ Tested using a 240fps recording, glass to screen latency using a flashing LED
   transmitter overloads the adapter), or set by hand.
 - A line of numbers under the settings gives the USB speed, processing load, dropped blocks, restarts and the
   picture's delay.
+
+### Recording
+
+You can record NTSC or PAL on any analog band, including Raceband and Lowband. HDZero is currently live-view only.
+
+1. Open the channel's picture full screen. Once the picture locks, tap **Record** in the top right.
+2. Tap **Stop recording** to save the clip in **Movies/fpvDROID**. You can play it back in the gallery, or open the
+   folder from **Menu → DVR**.
+
+Each clip is a video-only MP4 of the received picture, including the camera's on-screen display.
+Changing channels or starting a scan saves the current clip.
+
+#### DVR settings
+
+Open **Menu → DVR** to change how clips start and stop or how much storage they use, and to find them.
+
+| Setting | What it does | Default |
+|---|---|---|
+| Auto-record | Starts a clip after one second of stable analog video, and saves it when the picture starts fading to colour bars. | Off |
+| Quality | Choose **Low**, **Balanced**, or **Best**. The menu shows each one's Mb/s for the preferred hardware encoder and the standard it is for: the feed's once one locks (**Balanced · NTSC 7 Mb/s**), NTSC's and PAL's before that. **Custom bitrate...** lets you enter an exact target. | Balanced |
+| Recordings | How many clips the app has made, their total size and length. **Open** shows the folder in the phone's file app. | |
+
+With **Auto-record** on, each time the signal returns starts a new clip. To keep one clip open through brief
+dropouts, leave it off and use **Record**. If you stop a clip by hand, **Auto-record** waits for a new feed.
+
+Recording uses the device's hardware HEVC (H.265) encoder first, with hardware H.264 as a fallback.
+Clips have square pixels, so every player and editor shows them at the **View → Aspect ratio** setting in
+effect when recording starts. PAL clips are 768 × 576 (4:3) or 1024 × 576 (16:9), every line of the picture.
+For NTSC, the app first tries 646 × 484 (4:3) or 860 × 484 (16:9) at 60 fps and the selected bitrate with each
+codec. If that size fails, it tries 640 × 480 or 864 × 480 at the same rate, which omits two rows from the top
+and two from the bottom of the received picture.
+The [DVR technical notes](docs/development.md#android-analog-dvr) describe how the app selects an encoder.
 
 ### When something goes wrong
 
@@ -187,8 +219,9 @@ the one you tapped. fpvDROID builds on its radio and decoder and adds:
 - Improved decoder: vastly improved image quality and sync lock through low signal strength.
 - A faster decoder: its filters were reworked for about 40 % less processor time on a phone, helps slower
   phones keep up with decoding.
-- A menu with five tabs in place of the transmitter list. Any band and channel can be picked directly, scanning
+- A tabbed menu in place of the transmitter list. Any band and channel can be picked directly, scanning
   is optional, and the channel is remembered.
+- [Recording](#recording) saves the received picture to the device's gallery.
 - The Spectrum tab, with its recognition of DJI, HDZero and Wi-Fi.
 - Picture processing: a comb filter over whole lines, for NTSC and PAL, and smooth lines.
 - Two-antenna diversity and tuning beside the channel

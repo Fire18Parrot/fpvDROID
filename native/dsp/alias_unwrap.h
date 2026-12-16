@@ -82,6 +82,15 @@ private:
   // the picture's mean: held where it was, in whole spans; the output's zero is where it began
   float _mref = 0, _base = 0;
   int _lines = 0;
+  // The sync pulse as the anchor of a line's level: it is where it is on every line and as deep, whatever the picture
+  // (the picture's mean is not: a bright window moves it past half a span and a whole line goes a span the wrong way,
+  // black or white across the picture, and the lines after it vote with it). Found from the slow average: the stretch
+  // of kSyncW places that is lowest and stands out of the rest.
+  static constexpr int kSyncW = 16;
+  void find_sync(int n);
+  bool _sync_ok = false;
+  int _s0 = 0, _sync_miss = 0;
+  float _sref = 0;                             // the sync's level (the output's, before _base)
 };
 
 }  // namespace kp

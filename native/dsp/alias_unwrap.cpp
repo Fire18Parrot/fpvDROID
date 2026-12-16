@@ -112,13 +112,42 @@ void AliasUnwrap::line(int n) {
       for (int i = i0; i < i1; i++) u[i] += k * W;
     prev_k = k;
   }
-  // the picture's mean, held
+  // the line's level: by its sync where that is known (it is on the same level every line), else by the picture's mean
   float sum = 0;
   for (int i = 0; i < n; i++) sum += u[i];
-  const float mean = sum / static_cast<float>(n);
+  float mean = sum / static_cast<float>(n);
+  bool anchored = false;
+  if (_sync_ok && n > 2 * kSyncW) {
+    // (the period is known to a fraction of a sample: the sync slides along the columns, a few in a hundred lines, so
+    // it is looked for round where it was)
+    float sm = 1e9f;
+    int at = _s0;
+    for (int d = -8; d <= 8; d++) {
+      const int s = ((_s0 + d) % n + n) % n;
+      float m = 0;
+      for (int w = 0; w < kSyncW; w++) m += u[(s + w) % n];
+      m /= kSyncW;
+      if (m < sm) sm = m, at = s;
+    }
+    _s0 = at;
+    const float k = std::floor((sm - _sref) * invW + 0.5f);
+    if (k != 0.f) {
+      for (int i = 0; i < n; i++) u[i] -= k * W;
+      sm -= k * W;
+      mean -= k * W;
+    }
+    if (std::fabs(sm - _sref) < 1.0f) _sref += (sm - _sref) * 0.05f;  // a slide is followed
+    anchored = true;
+  }
   if (_lines == 0) {
-    _mref = mean;
-    _base = mean;
+    if (anchored) {
+      _mref = mean;  // (_base stays: the output's levels go on through a restart)
+    } else {
+      _mref = mean;
+      _base = mean;
+    }
+  } else if (anchored) {
+    _mref += (mean - _mref) * 0.0002f;
   } else {
     const float k = std::floor((mean - _mref) * invW + 0.5f);
     if (k != 0.f) {
@@ -134,6 +163,7 @@ void AliasUnwrap::line(int n) {
   const float r = !_have_col ? 1.f : worst < 1.5f ? 0.1f : 0.01f;
   for (int i = 0; i < n; i++) _col[i] += (u[i] - _col[i]) * r;
   _have_col = true;
+  if (_lines >= 48 && (_lines & 31) == 0) find_sync(n);
   // the lines before
   std::swap(_l1, _l2);
   _n2 = _n1;
@@ -142,6 +172,42 @@ void AliasUnwrap::line(int n) {
   _lines++;
   // out, about the output's zero
   for (int i = 0; i < n; i++) _oq[(_ot++) & (kOq - 1)] = u[i] - _base;
+}
+
+// The sync pulse in the slow average: the kSyncW places (round the line) with the lowest mean, when they stand
+// well under the line's median and the rest of the line has nothing like them.
+void AliasUnwrap::find_sync(int n) {
+  if (n < 4 * kSyncW) return;
+  float best = 1e9f;
+  int at = 0;
+  for (int s = 0; s < n; s++) {
+    float m = 0;
+    for (int w = 0; w < kSyncW; w++) m += _col[(s + w) % n];
+    m /= kSyncW;
+    if (m < best) best = m, at = s;
+  }
+  float *t = _tmp.data();
+  for (int i = 0; i < n; i++) t[i] = _col[i];
+  std::nth_element(t, t + n / 2, t + n);
+  const float med = t[n / 2];
+  float other = 1e9f;  // the next lowest stretch, away from this one
+  for (int s = 0; s < n; s++) {
+    const int d = std::min((s - at + n) % n, (at - s + n) % n);
+    if (d < 3 * kSyncW) continue;
+    float m = 0;
+    for (int w = 0; w < kSyncW; w++) m += _col[(s + w) % n];
+    other = std::min(other, m / kSyncW);
+  }
+  const bool sure = med - best > 1.0f && other - best > 0.6f;
+  if (sure) {
+    _sync_miss = 0;
+    if (!_sync_ok) _sref = best;
+    else if (std::min((at - _s0 + n) % n, (_s0 - at + n) % n) > 4) _sref = best;  // it has moved: the level is the new place's
+    _s0 = at;
+    _sync_ok = true;
+  } else if (++_sync_miss >= 4) {
+    _sync_ok = false;
+  }
 }
 
 void AliasUnwrap::gap(int64_t missed) {

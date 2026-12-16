@@ -34,6 +34,8 @@ int main(int argc, char **argv) {
   int rate = 1, watch_rate = 1;
   bool frames = false, offset = false;
   int pid = 0xb812;
+  double rec_s = 0;
+  std::string rec_prefix;
   Kind kind = Kind::Analog;
   Diversity diversity = Diversity::Off;
   PictureOpts pic;
@@ -46,6 +48,7 @@ int main(int argc, char **argv) {
     else if (k == "--frames") frames = true;
     else if (k == "--hdz") kind = Kind::Hdz;
     else if (k == "--eu") pid = 0xa81a;
+    else if (k == "--record" && i + 2 < argc) { rec_s = std::atof(argv[++i]); rec_prefix = argv[++i]; }  // raw IQ: kp_replay
     else if (k == "--grey") pic.grey = true;
     else if (k == "--offset-tune") offset = true;
     else if (k == "--diversity") diversity = Diversity::Combine;
@@ -107,6 +110,7 @@ int main(int argc, char **argv) {
   else if (mode == "watch") radio.watch(mhz * 1e6, kind);
   else if (mode == "sweep") radio.sweep(lo * 1e6, hi * 1e6);
   else radio.stream_test(rate, secs);
+  if (rec_s > 0) radio.record(rec_s, rec_prefix);
   const auto t0 = std::chrono::steady_clock::now();
   while (!g_stop) {
     std::this_thread::sleep_for(std::chrono::seconds(1));

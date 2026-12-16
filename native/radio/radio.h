@@ -34,6 +34,7 @@
 #include "hdz_watch.h"
 #include "pilots.h"
 #include "recording.h"
+#include "narrow_scan.h"
 #include "scan.h"
 #include "spectrum.h"
 #include "steps.h"
@@ -225,10 +226,15 @@ private:
   void demod_for_decoder(bool gap, double t_sampled);
 
   // the steps of a scan or a sweep (_steps), each a retune
-  void start_steps(std::vector<double> plan);
+  void start_steps(std::vector<double> plan, size_t need = 0, int settle = Steps::kSettleBanks);
   bool next_step();
   bool capture_step(const Bank &b);
   void handle_scan(Bank &b);
+  // A narrow adapter's scan and sweep (narrow_scan.h): the steps' power and video check, no spectrum.
+  void handle_scan_narrow(Bank &b);
+  void handle_sweep_narrow(Bank &b);
+  double scan_fs() const;  // the rate a scan and a sweep stream at: 40 MS/s, or a narrow adapter's own
+  int scan_rate() const { return _narrow ? _narrow_rate : 1; }
   void add_extra_steps(const std::vector<ScanPlan::Extra> &extra);
   void handle_sweep(Bank &b);
   void handle_test(Bank &b);
@@ -278,6 +284,7 @@ private:
   Sweep _sweep;       // the span and the passes of the sweep asked for last
   bool _superspeed = false, _open = false;
   bool _narrow = false;  // narrow()
+  int _narrow_rate = 4;  // the rate_sel a narrow adapter streams at (its fastest continuous one)
   std::string _chip;
 
   // bank queue
@@ -339,6 +346,8 @@ private:
   // far, so the count can grow while the scan runs). Atomic: read there while the DSP thread moves it on, and set
   // back to the start by scan() for the status to show until that thread takes the new scan up.
   std::atomic<size_t> _step{0}, _plan_n{0};
+  std::vector<NarrowStep> _nsteps;       // a narrow scan's steps so far
+  std::vector<std::pair<double, float>> _npower;  // a narrow sweep's pass so far: each step's centre and power (dB)
   std::vector<Hump> _humps;  // this step's candidates (from the first kPsdSpan of the capture)
   StepAnalysers _analysers;  // what each sweep step's capture is measured for (sweep.h)
   double _resume_hz = 0;

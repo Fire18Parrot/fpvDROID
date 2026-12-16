@@ -36,9 +36,19 @@ public:
   // d: the wrapped steps (MHz, [-width / 2, width / 2)), gr/gi: each step's phasor (the product of a sample and the
   // conjugate of the one before, normalised or not: it is normalised here). u: the unwrapped output.
   void run(const float *d, const float *gr, const float *gi, size_t n, float *u);
+  // The stream lost `missed` samples before the next one (a dropped bank), or restarted (< 0: how many is not known).
+  // The line being taken goes on at the place on the line the lost time would have brought it to, the part lost
+  // standing as the slow average of that place, so that the next lines still vote against lines at their own columns
+  // (taken on from where it was, the picture would be cut a fraction of a line off its references and the votes would
+  // lose the picture for a hundred lines). After a restart there is nothing to go by: the references start over.
+  void gap(int64_t missed);
   double line_samples() const { return _lf; }  // the line period found, in samples (0: not yet)
   bool locked() const { return _locked; }
-  float quality() const { return _quality; }   // 0..1: how alike two lines are (the strongest lag's correlation)
+  float quality() const { return _quality; }
+  // How much the strongest lag stands out over the others' median, 0..1, as of the last search over all lags: a line has
+  // sync pulses and edges at one lag; a bare carrier, or a picture of one flat grey, is alike at every lag (high quality,
+  // no contrast).
+  float contrast() const { return _contrast; }   // 0..1: how alike two lines are (the strongest lag's correlation)
 
 private:
   static constexpr int kRing = 1024;           // a power of two, over the longest lag
@@ -63,7 +73,7 @@ private:
   double _lf = 0;                              // the line period (0: looking for it)
   double _ph = 0;                              // where on the line the sample now is
   bool _locked = false;
-  float _quality = 0;
+  float _quality = 0, _contrast = 0;
   int _weak = 0;
   // the correlation sums of the lags now looked at (all of them while looking, five round the period once found)
   double _cr[kLags] = {}, _cc[kLags] = {};

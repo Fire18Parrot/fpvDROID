@@ -98,7 +98,7 @@ std::string Radio::status_json() {
 std::string Radio::spectrum_json(double lo_hz, double hi_hz) {
   std::lock_guard<std::mutex> l(_m);
   const double at = _mode == Mode::Sweep || _mode == Mode::Scan ? _req_hz : 0;
-  return _band.json(lo_hz, hi_hz, at, 2 * ScanPlan::kEdge, _mode == Mode::Sweep ? _sweep.passes() : 0);
+  return _band.json(lo_hz, hi_hz, at, _narrow ? 2 * NarrowScan::kStep : 2 * ScanPlan::kEdge, _mode == Mode::Sweep ? _sweep.passes() : 0);
 }
 
 // What the adapter's stream has counted since the adapter was opened, as the status line of either kind of watch has

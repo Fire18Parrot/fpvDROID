@@ -141,6 +141,8 @@ void Radio::handle_watch(Bank &b) {
   }
   // After a restart, or banks lost on the way here, this bank does not follow on from the last one.
   const bool gap = b.gen != _watch_gen || b.seq != _watch_seq + 1;
+  const auto gen_before = _watch_gen;
+  const auto seq_before = _watch_seq;
   _watch_gen = b.gen;
   _watch_seq = b.seq;
   _iqb_fresh = false;
@@ -155,6 +157,8 @@ void Radio::handle_watch(Bank &b) {
   else
     watch_laid_out(b, repair, t);
   note_combiner(b.fs, t);
+  // (the samples a dropped bank held, for the alias path's line grid; a restart: not known)
+  if (gap) _fe->note_gap(b.gen != gen_before ? -1 : static_cast<int64_t>(b.seq - seq_before - 1) * static_cast<int64_t>(b.data.size() / 8));
   demod_for_decoder(gap, b.t_sampled);
 }
 

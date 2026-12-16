@@ -90,7 +90,63 @@ static void run_case(const char *name, double line, double swing, double noise_m
   CHECK(frac < 0.03);
 }
 
+// A bank dropped in the middle of the stream (8192 samples, 25.8 lines): with gap() the lines go on at their own
+// columns and the picture after it is right within a few lines; without, the references are a fraction of a line
+// out and the votes take a long time to find it again (or never).
+static void run_gap_case(bool tell) {
+  const double line = 317.78;
+  const int total = static_cast<int>(line * 3000), g0 = static_cast<int>(line * 1200), miss = 8192;
+  AliasUnwrap au(5.0f);
+  std::vector<float> truth(total), d, gr, gi;
+  for (int i = 0; i < total; i++) {
+    const int n = static_cast<int>(i / line);
+    truth[i] = static_cast<float>(level_slew(n, std::fmod(i, line), line, 8.5) - 2.0);
+  }
+  std::vector<int> src;  // the truth index of each sample that arrived
+  for (int i = 0; i < total; i++)
+    if (i < g0 || i >= g0 + miss) src.push_back(i);
+  const int m = static_cast<int>(src.size());
+  std::vector<float> dd(m), rr(m), ii(m), u(m);
+  for (int j = 0; j < m; j++) {
+    const double w = truth[src[j]] - 5.0 * std::floor((truth[src[j]] + 2.5) / 5.0);
+    rr[j] = static_cast<float>(std::cos(2 * M_PI * w / 5.0));
+    ii[j] = static_cast<float>(std::sin(2 * M_PI * w / 5.0));
+    dd[j] = static_cast<float>(w);
+  }
+  for (int i = 0; i < m; i += 4096) {
+    const int n = std::min(4096, m - i);
+    if (tell && i <= g0 && g0 < i + n) {
+      au.run(&dd[i], &rr[i], &ii[i], g0 - i, &u[i]);
+      au.gap(miss);
+      au.run(&dd[g0], &rr[g0], &ii[g0], i + n - g0, &u[g0]);
+    } else {
+      if (!tell || !(g0 > i && g0 < i + n)) {}
+      au.run(&dd[i], &rr[i], &ii[i], n, &u[i]);
+    }
+  }
+  // after the gap, from 12 lines on: the picture against the truth, up to the constant (taken before the gap)
+  const int lag = 318;
+  std::vector<float> diff0;
+  for (int j = 600 * 318; j < g0 - lag; j++)
+    if (std::fmod(src[j], line) / line > 0.2) diff0.push_back(u[j + lag] - truth[src[j]]);
+  std::nth_element(diff0.begin(), diff0.begin() + diff0.size() / 2, diff0.end());
+  const float c = diff0[diff0.size() / 2];
+  int bad = 0, seen = 0;
+  for (int j = g0 + 12 * 318; j < m - lag - 2; j++) {
+    if (std::fmod(src[j], line) / line <= 0.2) continue;
+    seen++;
+    float best = 1e9f;
+    for (int k = -1; k <= 1; k++) best = std::min(best, std::fabs(u[j + lag + k] - truth[src[j]] - c));
+    if (best > 1.0f) bad++;
+  }
+  const double frac = static_cast<double>(bad) / seen;
+  std::printf("gap %s: wrong by over 1 MHz after it: %.2f %%\n", tell ? "told" : "not told", 100 * frac);
+  if (tell) CHECK(frac < 0.03);
+}
+
 int main() {
+  run_gap_case(false);
+  run_gap_case(true);
   run_case("NTSC, 8.5 MHz swing", 317.78, 8.5, 0.0);
   run_case("PAL, 8.5 MHz swing", 320.0, 8.5, 0.0);
   run_case("NTSC, 7 MHz swing, noise", 317.78, 7.0, 0.5);

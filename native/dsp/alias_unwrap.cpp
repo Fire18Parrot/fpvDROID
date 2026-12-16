@@ -24,6 +24,12 @@ void AliasUnwrap::estimate(bool wide) {
     if (_cr[k] > _cr[b]) b = k;
   const double norm = _winN > 0 ? 1.0 / _winN : 0;
   _quality = static_cast<float>(_cr[b] * norm);
+  if (wide) {
+    std::vector<double> sorted(_cr, _cr + n);
+    std::nth_element(sorted.begin(), sorted.begin() + n / 2, sorted.end());
+    const double med = sorted[static_cast<size_t>(n / 2)];
+    _contrast = _cr[b] > 1e-9 ? static_cast<float>(std::clamp((_cr[b] - med) / _cr[b], 0.0, 1.0)) : 0.f;
+  }
   double peak = _lag0 + b;
   if (b > 0 && b < n - 1) {
     // the correlation of a line's sync pulses and edges comes to a point, not a round top: the peak of the two straight
@@ -136,6 +142,23 @@ void AliasUnwrap::line(int n) {
   _lines++;
   // out, about the output's zero
   for (int i = 0; i < n; i++) _oq[(_ot++) & (kOq - 1)] = u[i] - _base;
+}
+
+void AliasUnwrap::gap(int64_t missed) {
+  if (!_locked) return;
+  if (missed < 0 || !_have_col) {
+    _ph = 0;
+    _n = 0;
+    _n1 = _n2 = 0;
+    _have_col = false;
+    _lines = 0;
+    return;
+  }
+  const double p = std::fmod(_ph + static_cast<double>(missed), _lf);
+  const int at = std::clamp(static_cast<int>(p), 0, kCols - 1);
+  for (int i = 0; i < at; i++) _cur[i] = _col[i];
+  _n = at;
+  _ph = p;
 }
 
 void AliasUnwrap::run(const float *d, const float *gr, const float *gi, size_t n, float *u) {

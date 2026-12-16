@@ -877,6 +877,10 @@ private:
 };
 
 // ---- front end: its two halves made, and decode()'s (demod()'s is in demod.cpp) --------------------------
+void FrontEnd::note_gap(int64_t missed) {
+  if (_unwrap) _unwrap->gap(missed);
+}
+
 FrontEnd::FrontEnd(double fs_in, double shift_hz, FrameSink sink, const DecoderOpts &opts, const PictureOpts &p,
                    PictureKeeper keep)
     : _fs_in(fs_in),

@@ -182,6 +182,9 @@ public:
   ~FrontEnd();
   double shift() const { return _shift; }  // carrier offset from the stream centre (Hz) brought to 0
   // Any thread. decode() takes the new set at the next line of video.
+  // The samples that follow are not the ones that followed the last: `missed` were lost between (< 0: not known), which
+  // the alias path (alias_unwrap.h) keeps its lines' places through. Called by whoever calls demod(), before it.
+  void note_gap(int64_t missed);
   void set_picture(const PictureOpts &p) { _picture.store(p, std::memory_order_relaxed); }
   void feed(const cf *x, size_t n);  // demod + decode
   // The two halves, for running them on two threads: demod() -> discriminator output (MHz at fs_demod),

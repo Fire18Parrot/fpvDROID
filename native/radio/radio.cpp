@@ -65,7 +65,7 @@ FallbackPolicy::Stopped stopped_of(wsdr::RxGaveUp g) {
 }
 }  // namespace
 
-Radio::Radio(FrameSink frames) : _gate(std::move(frames)) {}
+Radio::Radio(FrameSink frames, PictureKeeper keep) : _gate(std::move(frames), std::move(keep)) {}
 
 Radio::~Radio() { close(); }
 
@@ -84,7 +84,7 @@ bool Radio::dead() const {
   return _dead;
 }
 
-void Radio::open(int fd) {
+void Radio::open(int fd, int pid) {
   close();
   auto log = std::make_shared<Logger>();
   auto rx = std::make_unique<wsdr::Receiver>(log);
@@ -96,21 +96,26 @@ void Radio::open(int fd) {
   s.gain_db = GainControl::kScan;
   s.depth = posted_transfers(false);  // (no watch's stream yet)
   KP_LOGI("radio: opening adapter (%s)", fd >= 0 ? "Android fd" : "bus scan");
-  rx->open(wsdr::kPid8812bu, s, -1, {}, fd);
+  rx->open(static_cast<uint16_t>(pid), s, -1, {}, fd);
   const auto caps = rx->caps();
   KP_LOGI("radio: %s, USB %s, fastest continuous rate %.1f MS/s", caps.chip.c_str(), caps.superspeed ? "3" : "2",
           wsdr::Receiver::rate_of(caps.min_rate_sel) / 1e6);
+  // 40 MS/s does not stream on USB 2; open at a rate it can, so the stream still comes up (for an 8812BU, for
+  // diagnostics; for an 8812EU, which has no USB 3, that is the watch)
   if (!caps.superspeed) {
-    // 40 MS/s does not stream on USB 2; open at a rate it can, so the stream still comes up for diagnostics
     s.rate_sel = caps.min_rate_sel;
     rx->set(s);
   }
+  const bool narrow = !caps.superspeed && caps.cu;
   {
     std::lock_guard<std::mutex> l(_m);
     _superspeed = caps.superspeed;
+    _narrow = narrow;
+    _narrow_rate = s.rate_sel;
+    _gain.set_fixed(narrow);
     _chip = caps.chip;
     _gain_max = caps.gain_max;
-    _paths = caps.paths;
+    _paths = narrow ? 1 : caps.paths;
     _open = true;
     _mode = Mode::Idle;
     _mode_epoch++;
@@ -228,11 +233,23 @@ bool Radio::set_offset_tuning(bool on) {
   return true;
 }
 
+bool Radio::set_tune_offset(double hz) {
+  std::lock_guard<std::mutex> l(_m);
+  if (_tune_off == hz) return false;
+  _tune_off = hz;
+  return _narrow;
+}
+
 void Radio::tune(double hz, int rate_sel, bool watching, Kind kind) {
   wsdr::RxSettings s = _rx->settings();
-  s.freq = hz;
   {
     std::lock_guard<std::mutex> l(_m);
+    // (the watch's frequency stays the pilot's: the app's channel; the chip is given the one beside it)
+    if (_narrow && watching && kind == Kind::Analog && _tune_off != 0) {
+      KP_LOGI("radio: tuned %+.1f MHz off the pilot", _tune_off / 1e6);
+      hz += _tune_off;
+    }
+    s.freq = hz;
     // recomputed on every watching tune, so a 20 MS/s fallback gets the centre for its own rate. Not for HDZero: its
     // 23 MHz would reach past the stream's flat band
     s.centre = watching && kind == Kind::Analog && _offset ? offset_centre(hz, wsdr::Receiver::rate_of(rate_sel)) : 0;
@@ -255,7 +272,7 @@ void Radio::tune(double hz, int rate_sel, bool watching, Kind kind) {
 // close() set _open under: a call that races a close cannot leave the closed radio in its mode.
 void Radio::scan(double prefer_hz, Kind prefer_kind) {
   std::lock_guard<std::mutex> l(_m);
-  if (!_open) return;
+  if (!_open) return;  // (a narrow adapter scans by steps of its own: narrow_scan.h)
   _resume_hz = prefer_hz > 0 ? prefer_hz : _mode == Mode::Watch ? _watch_hz : 0;
   _resume_kind = prefer_hz > 0 ? prefer_kind : _watch_kind;
   _mode = Mode::Scan;
@@ -263,14 +280,14 @@ void Radio::scan(double prefer_hz, Kind prefer_kind) {
   // the status says "scan" from here on: its progress with it, not what the scan before left (the DSP thread
   // sets both again when it takes the scan up, and moves the step on only for the scan it is working on)
   _step = 0;
-  _plan_n = ScanPlan::plan().size();
+  _plan_n = _narrow ? NarrowScan::plan().size() : ScanPlan::plan().size();
 }
 
 void Radio::watch(double hz, Kind kind) {
   std::lock_guard<std::mutex> l(_m);
   if (!_open) return;
   _watch_hz = hz;
-  _watch_kind = kind;
+  _watch_kind = _narrow ? Kind::Analog : kind;  // (HDZero's 23 MHz does not fold into 5)
   _mode = Mode::Watch;
   _mode_epoch++;
 }
@@ -424,8 +441,9 @@ void Radio::begin_watch() {
     std::lock_guard<std::mutex> l(_m);
     hz = _watch_hz;
     kind = _watch_kind;
-    // 40 MS/s, or 20 MS/s after a fallback. Both on a 40 MHz channel (wifi-sdr RxSettings::wide).
-    rate = _fb.rate_for(_watch_rate);
+    // 40 MS/s, or 20 MS/s after a fallback. Both on a 40 MHz channel (wifi-sdr RxSettings::wide). A narrow adapter
+    // has the one rate it can carry.
+    rate = _narrow ? _req_rate : _fb.rate_for(_watch_rate);
     _snr_db = -1;
   }
   if (kind == Kind::Hdz) return begin_watch_hdz(hz);
@@ -438,6 +456,20 @@ void Radio::begin_watch() {
 }
 
 void Radio::begin_scan() {
+  if (_narrow) {
+    auto plan = NarrowScan::plan();
+    _plan_n = plan.size();
+    _step = 0;
+    {
+      std::lock_guard<std::mutex> l(_m);
+      _pilots.begin_scan();
+    }
+    _nsteps.clear();
+    _hdz_try.clear();
+    KP_LOGI("radio: scan (5 MS/s), %zu steps", plan.size());
+    // 80 ms of IQ a step for the line to be found in; 8 banks (13 ms) for the chip to settle
+    return start_steps(std::move(plan), static_cast<size_t>(0.08 * scan_fs()), 8);
+  }
   auto plan = _scan.start();
   _plan_n = plan.size();
   _step = 0;
@@ -457,8 +489,14 @@ void Radio::begin_sweep() {
     std::lock_guard<std::mutex> l(_m);
     lo = _sweep.lo();
     hi = _sweep.hi();
-    plan = _sweep.pass();
+    plan = _narrow ? NarrowScan::sweep_plan(lo, hi) : _sweep.pass();
     _band.sweep_started(lo, hi, now_ms());
+  }
+  if (_narrow) {
+    _npower.clear();
+    KP_LOGI("radio: sweep %.0f..%.0f MHz (5 MS/s), %zu steps a pass", lo / 1e6, hi / 1e6, plan.size());
+    // 4 ms of IQ a step: its power
+    return start_steps(std::move(plan), static_cast<size_t>(0.004 * scan_fs()), 8);
   }
   KP_LOGI("radio: sweep %.0f..%.0f MHz, %zu steps a pass", lo / 1e6, hi / 1e6, plan.size());
   start_steps(std::move(plan));
@@ -493,7 +531,7 @@ void Radio::note_faults(const wsdr::RxStatus &st) {
 void Radio::new_front_end(const Bank &b) {
   DecoderOpts o;
   _helps.fill(o);
-  _fe = std::make_shared<FrontEnd>(b.fs, b.shift_hz, _gate.sink(), o, _picture.load());
+  _fe = std::make_shared<FrontEnd>(b.fs, b.shift_hz, _gate.sink(), o, _picture.load(), _gate.keeper());
   _fe_fs = b.fs;
   _fe_shift = b.shift_hz;
   _combiner.reset(b.fs);
@@ -602,27 +640,30 @@ void Radio::decode_loop() {
   }
 }
 
+double Radio::scan_fs() const { return _narrow ? wsdr::Receiver::rate_of(_narrow_rate) : kFs; }
+
 // The steps of a scan or of a sweep's pass, from the first, each capture first just enough for the spectrum.
-void Radio::start_steps(std::vector<double> plan) {
-  _steps.start(std::move(plan), static_cast<size_t>(kPsdSpan * kFs));
-  tune(_steps.hz(), 1);
+void Radio::start_steps(std::vector<double> plan, size_t need, int settle) {
+  _steps.start(std::move(plan), need ? need : static_cast<size_t>(kPsdSpan * kFs), settle);
+  tune(_steps.hz(), scan_rate());
 }
 
 // The step after this one, retuned to now (the chip settles while this one is analysed). False: the plan is done.
 bool Radio::next_step() {
   if (!_steps.next()) return false;
-  tune(_steps.hz(), 1);
+  tune(_steps.hz(), scan_rate());
   return true;
 }
 
 // A bank for the step under way: only those of its own retune, at 40 MS/s. True once its capture is whole.
 bool Radio::capture_step(const Bank &b) {
-  if (!b.tuned_to(_steps.hz(), kFs)) return false;
+  if (!b.tuned_to(_steps.hz(), scan_fs())) return false;
   unpack(b, kPathA, _iq);
   return _steps.take(_iq, b.seq, b.gen, b.centre_hz);
 }
 
 void Radio::handle_scan(Bank &b) {
+  if (_narrow) return handle_scan_narrow(b);
   if (!_hdz_try.empty()) return handle_scan_hdz(b);  // its last part
   if (_steps.done() || !capture_step(b)) return;
   if (_steps.need() < static_cast<size_t>(kCapture * kFs)) {
@@ -650,6 +691,7 @@ void Radio::add_extra_steps(const std::vector<ScanPlan::Extra> &extra) {
 }
 
 void Radio::handle_sweep(Bank &b) {
+  if (_narrow) return handle_sweep_narrow(b);
   if (!capture_step(b)) return;
   if (!next_step()) {
     // a pass done: the next one, on the other grid. Unless a mode call came meanwhile: the next bank takes it up,
@@ -667,6 +709,64 @@ void Radio::handle_sweep(Bank &b) {
   const StepFindings f = _analysers.step(_steps.iq(), kFs, _steps.centre_hz(), ScanPlan::kEdge);
   std::lock_guard<std::mutex> l(_m);
   _band.add(f, now_ms());
+}
+
+// A narrow adapter's scan step: its capture checked for a video line (alias_check.h), the next step already tuned to.
+void Radio::handle_scan_narrow(Bank &b) {
+  if (_steps.done() || !capture_step(b)) return;
+  const double centre = _steps.centre_hz();
+  const std::vector<cf> x = _steps.iq();
+  const bool more = next_step();  // the chip settles while this one is analysed
+  const AliasCheck c = check_video_alias(x.data(), x.size(), scan_fs());
+  KP_LOGI("scan: %.1f MHz: %s %s (line quality %.2f, %.1f samples, power %.1f dB)", centre / 1e6,
+          c.video ? "VIDEO" : "no video", c.std_name, c.quality, c.line_samples, c.power_db);
+  _nsteps.push_back({centre, c});
+  bool current;
+  {
+    std::lock_guard<std::mutex> l(_m);
+    current = _mode_epoch == _epoch_seen;  // (a mode call since has the last word, as scan_step_done)
+    if (current) _step = _steps.at();
+  }
+  if (more || !current) return;
+  std::vector<Pilot> found = NarrowScan::pilots(_nsteps, now_ms());
+  {
+    std::lock_guard<std::mutex> l(_m);
+    for (const auto &pl : found)
+      KP_LOGI("scan: pilot %.1f MHz %s %s (%.1f dB over the floor, line %.2f)", pl.mhz, pl.name.c_str(), pl.std_name.c_str(),
+              pl.snr_db, pl.lock);
+    _pilots.add(found, _resume_hz / 1e6);
+  }
+  finish_scan();
+}
+
+// A narrow adapter's sweep step: its power, all of a pass's steps put into the band picture over the pass's own floor
+// (the quietest quarter of them), as a level for each step's 5 MHz.
+void Radio::handle_sweep_narrow(Bank &b) {
+  if (_steps.done() || !capture_step(b)) return;
+  const double centre = _steps.centre_hz();
+  const std::vector<cf> x = _steps.iq();
+  double mr = 0, mi = 0;
+  for (const auto &s : x) mr += s.real(), mi += s.imag();
+  mr /= static_cast<double>(x.size()), mi /= static_cast<double>(x.size());
+  double p = 0;
+  for (const auto &s : x) p += (s.real() - mr) * (s.real() - mr) + (s.imag() - mi) * (s.imag() - mi);
+  _npower.emplace_back(centre, static_cast<float>(10 * std::log10(p / static_cast<double>(x.size()) + 1e-12)));
+  if (next_step()) return;
+  // a pass done: its steps into the picture, then the next pass
+  std::vector<float> sorted;
+  for (const auto &s : _npower) sorted.push_back(s.second);
+  std::sort(sorted.begin(), sorted.end());
+  const float floor_db = sorted[sorted.size() / 4];
+  std::vector<double> plan;
+  {
+    std::lock_guard<std::mutex> l(_m);
+    const int64_t t = now_ms();
+    for (const auto &s : _npower) _band.add_level(s.first, NarrowScan::kSweepStep / 2, s.second - floor_db, t);
+    if (_mode_epoch == _epoch_seen) _sweep.pass_done();
+    plan = NarrowScan::sweep_plan(_sweep.lo(), _sweep.hi());
+  }
+  _npower.clear();
+  start_steps(std::move(plan), static_cast<size_t>(0.004 * scan_fs()), 8);
 }
 
 void Radio::add_spectrum(const std::vector<float> &db, double centre_hz) {

@@ -205,11 +205,12 @@ int main(int argc, char **argv) {
     else if (k == "--woven") dec.fields = false;
     else if (k == "--comb") pic.comb = true;
     else if (k == "--smooth") pic.smooth_lines = true;
+    else if (k == "--grey") pic.grey = true;
     else if (k == "-v") set_log_debug(true);
     else if (k[0] != '-') file = k;
     else {
       std::fprintf(stderr, "usage: kp_replay REC.cs16 [--offset HZ] [--start S] [--seconds S] [--cnr DB] [--fs HZ] [--mix HZ] [--flash MHZ]\n"
-                           "       [--as20] [--frames] [--woven] [--comb] [--smooth]\n"
+                           "       [--as20] [--frames] [--woven] [--comb] [--smooth] [--grey]\n"
                            "       [--no-levels] [--no-flywheel] [--no-hold] [--no-coast] [--coast-s S] [--no-filter]\n"
                            "       [--filter-in] [--no-filter-colour] [--grid FILE] [-v]\n"
                            "       [--loop N] [--fade T:DB,T:DB,...] [--fade-every S] [--drop T:N,T:N,...]\n"

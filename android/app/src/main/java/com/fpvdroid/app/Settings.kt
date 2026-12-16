@@ -60,6 +60,11 @@ class Settings(private val prefs: SharedPreferences) {
     // channel
     var channelMhz by pref("channel_mhz", 0)                 // 0: none picked yet
     var band by pref("band", 'R')
+    // dvr: Auto-record starts a clip when an analog picture locks and saves it when the picture fades
+    var autoRecord by pref("auto_record", false)
+    var dvrBitrate by pref("dvr_bitrate_bps", DEFAULT_DVR_BITRATE)   // the Custom bitrate (bits/s)
+    var dvrQuality by pref("dvr_quality", DvrQuality.BALANCED)
+    val recordingBitrate get() = DvrBitrate(dvrQuality, dvrBitrate)
     var hdzero by pref("channel_hdz", false)                 // the channel is watched as HDZero (else analog)
     // view
     var wide by pref("wide", false)                          // an analog camera's shape: false 4:3, true 16:9
@@ -77,6 +82,7 @@ class Settings(private val prefs: SharedPreferences) {
     // picture
     var comb by pref("luma_comb", true)                      // the comb filter ("luma_comb" is where installs have it)
     var smoothLines by pref("smooth_lines", true)
+    var narrowGrey by pref("narrow_grey", false)             // USB 2 adapters (RTL8812EU): black and white, cleaner; off: colour
     var maxScreenHz by pref("max_screen_hz", true)           // the display asked for its fastest refresh rate
     var vsync by pref("vsync", false)                        // each picture shown whole; off: in strips as it is decoded
     var osd by pref("hdz_osd", true)                         // HDZero: the flight controller's OSD over the picture
@@ -88,6 +94,7 @@ class Settings(private val prefs: SharedPreferences) {
     var offsetTune by pref("offset_tune", true)
     var blindSpotRepair by pref("blind_spot_repair", true) // what the chip's blind spot does, undone in the samples
     var gainAuto by pref("gain_auto", true)                  // the gain left to the radio (native/radio/gain_control.h)
+    var tuneOffsetMhz by pref("tune_offset_mhz", 0f)         // USB 2 adapters: the watch this far off the pilot (MHz)
     var gainDb by pref("gain_db", 30f)                       // when it is not: 0..GAIN_MAX
     // spectrum: whose channels it marks (Plans)
     var spectrumSystem by pref("spectrum_marks", ChannelSystem.ANALOG)

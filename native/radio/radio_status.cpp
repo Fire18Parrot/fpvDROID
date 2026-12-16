@@ -40,7 +40,7 @@ std::string Radio::status_json() {
   // decode_dropped: lost since open() in the queues after the DSP thread, as the processing falls behind: blocks of
   // demodulated video before the analog decoder, and an HDZero watch's blocks, symbol batches and frames
   const uint64_t decode_dropped = _decq.dropped() + _hdz_lost + (_hdz ? _hdz->lost() : 0);
-  o << "{\"open\":" << (_open ? "true" : "false") << ",\"usb3\":" << (_superspeed ? "true" : "false")
+  o << "{\"open\":" << (_open ? "true" : "false") << ",\"usb3\":" << (_superspeed ? "true" : "false") << ",\"narrow\":" << (_narrow ? "true" : "false")
     << ",\"chip\":" << jstr(_chip) << ",\"rx_state\":" << jstr(wsdr::rx_state_name(rs.state))
     << ",\"rx_error\":" << jstr(rs.error) << ",\"last_fault\":" << jstr(rs.last_fault)
     << ",\"mode\":\"" << modes[static_cast<int>(_mode)] << "\",\"freq_hz\":" << num(_req_hz)
@@ -98,7 +98,7 @@ std::string Radio::status_json() {
 std::string Radio::spectrum_json(double lo_hz, double hi_hz) {
   std::lock_guard<std::mutex> l(_m);
   const double at = _mode == Mode::Sweep || _mode == Mode::Scan ? _req_hz : 0;
-  return _band.json(lo_hz, hi_hz, at, 2 * ScanPlan::kEdge, _mode == Mode::Sweep ? _sweep.passes() : 0);
+  return _band.json(lo_hz, hi_hz, at, _narrow ? 2 * NarrowScan::kStep : 2 * ScanPlan::kEdge, _mode == Mode::Sweep ? _sweep.passes() : 0);
 }
 
 // What the adapter's stream has counted since the adapter was opened, as the status line of either kind of watch has

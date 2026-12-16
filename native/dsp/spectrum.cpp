@@ -289,6 +289,16 @@ void BandMap::add(const std::vector<float> &smoothed, double fs, double centre_h
   }
 }
 
+void BandMap::add_level(double centre_hz, double use_hz, float db, int64_t now_ms) {
+  int j0, j1;
+  _bins.inside(centre_hz - use_hz, centre_hz + use_hz, &j0, &j1);
+  const int64_t t = std::max<int64_t>(now_ms, 1);
+  for (int j = j0; j <= j1; j++) {
+    _db[j] = _bins.written(j) > 0 && t - _bins.written(j) < kAverageMs ? 0.5f * (_db[j] + db) : db;
+    _bins.write(j, t);
+  }
+}
+
 std::vector<float> BandMap::get(double lo_hz, double hi_hz, double *first_hz) const {
   const int m = _bins.size();
   const int j0 = std::clamp(_bins.nearest(lo_hz), 0, m - 1);

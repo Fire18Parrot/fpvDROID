@@ -107,6 +107,7 @@ public:
   // its levels in (a pilot's sidebands are not Wi-Fi). Once the sweep stops, all of it stays as last seen.
   void add(const StepFindings &f, int64_t now_ms);
   // A scan step: its spectrum through smooth_db, into the levels alone (a scan judges nothing).
+  void add_level(double centre_hz, double use_hz, float db, int64_t now_ms) { _band.add_level(centre_hz, use_hz, db, now_ms); }
   void add_levels(const std::vector<float> &sm, double fs, double centre_hz, double edge_hz, int64_t now_ms);
   // The picture over lo..hi, as Radio::spectrum_json gives it (radio.h has the format): at_hz the step being taken now
   // (0: none), at_width_hz what a step covers, sweeps the passes finished. Its carriers are found here (find_carriers),

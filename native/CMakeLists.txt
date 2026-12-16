@@ -9,7 +9,8 @@ set(FPVDROID_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/..)
 option(FPVDROID_RADIO "Build the radio (wifi-sdr + devourer + libusb)" ON)
 
 # ---- DSP: no hardware, shared by the app and the desktop tools ----
-add_library(fpvdroid_dsp STATIC dsp/video.cpp dsp/acquire.cpp dsp/burst_lock.cpp dsp/carrier_span.cpp
+add_library(fpvdroid_dsp STATIC dsp/video.cpp dsp/alias_unwrap.cpp
+    dsp/alias_check.cpp dsp/acquire.cpp dsp/burst_lock.cpp dsp/carrier_span.cpp
             dsp/channel_filter.cpp dsp/dc_restore.cpp dsp/deinterlace.cpp dsp/demod.cpp dsp/field_rhythm.cpp
             dsp/filter_colour.cpp dsp/fold.cpp dsp/line_draw.cpp dsp/line_hold.cpp dsp/line_separator.cpp
             dsp/picture_filters.cpp dsp/spectrum.cpp dsp/step_grid.cpp dsp/digital.cpp dsp/wifi.cpp dsp/sync_levels.cpp
@@ -68,7 +69,7 @@ if(FPVDROID_RADIO)
   set(FPVDROID_RADIO_SOURCES radio/radio.cpp radio/radio_hdz.cpp radio/radio_status.cpp radio/radio_watch.cpp
       radio/analog_gain.cpp radio/blind_spot_repair.cpp radio/combine.cpp
       radio/fallback_policy.cpp radio/frame_gate.cpp radio/gain_control.cpp radio/hdz_scan.cpp radio/hdz_watch.cpp
-      radio/osd_draw.cpp radio/pilots.cpp radio/recording.cpp radio/scan.cpp radio/steps.cpp radio/sweep.cpp
+      radio/narrow_scan.cpp radio/osd_draw.cpp radio/pilots.cpp radio/recording.cpp radio/scan.cpp radio/steps.cpp radio/sweep.cpp
       radio/thread_placement.cpp)
   add_library(fpvdroid_radio STATIC ${FPVDROID_RADIO_SOURCES})
   target_include_directories(fpvdroid_radio PUBLIC radio)
@@ -141,6 +142,12 @@ if(NOT ANDROID)
   target_link_libraries(kp_scan_tests PRIVATE fpvdroid_dsp hdz_dsp)  # (hdz_dsp: Pilot::band, band.h)
   target_compile_options(kp_scan_tests PRIVATE -O2 -Wall -Wextra)
   add_test(NAME scan COMMAND kp_scan_tests)
+  # the 5 MS/s adapter's scan: the video line check, and the pilots of its steps
+  add_executable(kp_narrow_tests tests/narrow_scan_tests.cpp radio/narrow_scan.cpp radio/pilots.cpp radio/sweep.cpp)
+  target_include_directories(kp_narrow_tests PRIVATE radio)
+  target_link_libraries(kp_narrow_tests PRIVATE fpvdroid_dsp hdz_dsp)
+  target_compile_options(kp_narrow_tests PRIVATE -O2 -Wall -Wextra)
+  add_test(NAME narrow COMMAND kp_narrow_tests)
   # the decoder's sync tracking, on a signal the test makes itself
   add_executable(kp_decoder_tests tests/decoder_tests.cpp)
   target_link_libraries(kp_decoder_tests PRIVATE fpvdroid_dsp)
@@ -152,6 +159,10 @@ if(NOT ANDROID)
   target_compile_options(kp_weak_signal_tests PRIVATE -O2 -Wall -Wextra)
   kp_case_tests(weak_signal kp_weak_signal_tests)
   # the adapter's DC filter undone, on a carrier the test makes itself and puts through a model of the chip
+  add_executable(kp_alias_tests tests/alias_tests.cpp)
+  target_link_libraries(kp_alias_tests PRIVATE fpvdroid_dsp)
+  target_compile_options(kp_alias_tests PRIVATE -O2 -Wall -Wextra)
+  add_test(NAME alias COMMAND kp_alias_tests)
   add_executable(kp_dc_tests tests/dc_restore_tests.cpp)
   target_link_libraries(kp_dc_tests PRIVATE fpvdroid_dsp)
   target_compile_options(kp_dc_tests PRIVATE -O2 -Wall -Wextra)
@@ -239,14 +250,21 @@ if(NOT ANDROID)
   add_test(NAME fallback COMMAND kp_fallback_tests)
   # the screen's picture delay (render/latency.h: no GL in it)
   add_executable(kp_screen_tests tests/screen_tests.cpp render/latency.cpp)
-  target_include_directories(kp_screen_tests PRIVATE render)
+  target_include_directories(kp_screen_tests PRIVATE render dsp)
+  target_link_libraries(kp_screen_tests PRIVATE Threads::Threads)
   target_compile_options(kp_screen_tests PRIVATE -O2 -Wall -Wextra)
   add_test(NAME screen COMMAND kp_screen_tests)
+  if(KP_GLES_FOUND)
+    add_executable(kp_dvr_resample_tests tests/dvr_resample_tests.cpp)
+    target_link_libraries(kp_dvr_resample_tests PRIVATE fpvdroid_render)
+    add_test(NAME dvr_resample COMMAND kp_dvr_resample_tests)
+    set_tests_properties(dvr_resample PROPERTIES ENVIRONMENT "EGL_PLATFORM=surfaceless" SKIP_RETURN_CODE 77)
+  endif()
 endif()
 
 # ---- Android JNI ----
 if(ANDROID)
-  add_library(fpvdroid SHARED jni/fpvdroid_jni.cpp)
+  add_library(fpvdroid SHARED jni/fpvdroid_jni.cpp jni/dvr.cpp)
   target_link_libraries(fpvdroid PRIVATE fpvdroid_radio fpvdroid_render android log)
   target_compile_options(fpvdroid PRIVATE -O2 -Wall)
 endif()

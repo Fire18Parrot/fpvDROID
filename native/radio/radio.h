@@ -34,6 +34,7 @@
 #include "hdz_watch.h"
 #include "pilots.h"
 #include "recording.h"
+#include "narrow_scan.h"
 #include "scan.h"
 #include "spectrum.h"
 #include "steps.h"
@@ -53,17 +54,23 @@ class Radio {
 public:
   // frames: the watched channel's pictures, on the decode thread, past the FrameGate; in strips while
   // PictureOpts::strips is on (low latency: Frame::y0, y1). Their LineTimes say when the adapter took them.
-  explicit Radio(FrameSink frames);
+  // keep: offered each analog picture shown, after frames has had it (PictureKeeper: the DVR).
+  explicit Radio(FrameSink frames, PictureKeeper keep = {});
   ~Radio();
   Radio(const Radio &) = delete;
   Radio &operator=(const Radio &) = delete;
 
-  // fd >= 0: the adapter behind this usbfs fd (Android); fd < 0: the first 8812BU on the bus (desktop).
+  // fd >= 0: the adapter behind this usbfs fd (Android); fd < 0: the first adapter of that Realtek id on the bus
+  // (desktop). pid: 0xb812 (RTL8812BU, USB 3, 40 MS/s) or 0xa81a (RTL8812EU, USB 2 only: see narrow()).
   // Blocking (~5 s chip bring-up). Throws std::exception with a user-presentable message.
-  void open(int fd);
+  void open(int fd, int pid = 0xb812);
   void close();
   bool is_open() const;
   bool superspeed() const;
+  // The adapter cannot stream the 20 or 40 MS/s a picture is decoded from (an RTL8812EU on its USB 2): it streams 5
+  // MS/s, which the front end reads folded (alias_unwrap.h). Analog video only: no scan, sweep or HDZero, no
+  // fallback to another rate, one antenna.
+  bool narrow() const { return _narrow; }
   // The DSP thread has stopped because the receiver did (the adapter was lost, or its stream kept failing): the
   // Radio still reads as open, but nothing more will come until open() again (which clears this).
   bool dead() const;
@@ -99,6 +106,10 @@ public:
   // nothing: the stream is only +-10 MHz wide, the video has to stay in its middle, and the centre stays the
   // grid point nearest the pilot (at most 2.5 MHz from it). Off by default.
   bool set_offset_tuning(bool on);
+  // A USB 2 adapter (RTL8812EU): the watch is tuned this far off the pilot (Hz, either side). Its 5 MS/s stream folds
+  // the channel into 5 MHz without a filter, and where the folds fall moves with the tuning; a VTX can look cleaner a
+  // few MHz off. True: that is a change, which the next watch takes up. Ignored by the other adapters.
+  bool set_tune_offset(double hz);
   // The hardware centre off-centre tuning picks for a pilot at hz, streaming at fs.
   static double offset_centre(double hz, double fs);
   // Two-antenna video (diversity.h). Takes effect at once (no retune; HDZero starts its decoder again, which locks
@@ -219,10 +230,15 @@ private:
   void demod_for_decoder(bool gap, double t_sampled);
 
   // the steps of a scan or a sweep (_steps), each a retune
-  void start_steps(std::vector<double> plan);
+  void start_steps(std::vector<double> plan, size_t need = 0, int settle = Steps::kSettleBanks);
   bool next_step();
   bool capture_step(const Bank &b);
   void handle_scan(Bank &b);
+  // A narrow adapter's scan and sweep (narrow_scan.h): the steps' power and video check, no spectrum.
+  void handle_scan_narrow(Bank &b);
+  void handle_sweep_narrow(Bank &b);
+  double scan_fs() const;  // the rate a scan and a sweep stream at: 40 MS/s, or a narrow adapter's own
+  int scan_rate() const { return _narrow ? _narrow_rate : 1; }
   void add_extra_steps(const std::vector<ScanPlan::Extra> &extra);
   void handle_sweep(Bank &b);
   void handle_test(Bank &b);
@@ -249,6 +265,7 @@ private:
   Mode _mode = Mode::Idle;
   uint64_t _mode_epoch = 0;  // bumped on every mode change; the DSP thread restarts its state
   double _watch_hz = 0, _req_hz = 0;
+  double _tune_off = 0;  // set_tune_offset(), under _m
   int _req_rate = 1;
   int _watch_rate = 1;
   Kind _watch_kind = Kind::Analog;   // what the watch decodes
@@ -271,6 +288,8 @@ private:
   BandPicture _band;  // what scans and sweeps have seen, and what sweeps have recognised in it (sweep.h)
   Sweep _sweep;       // the span and the passes of the sweep asked for last
   bool _superspeed = false, _open = false;
+  bool _narrow = false;  // narrow()
+  int _narrow_rate = 4;  // the rate_sel a narrow adapter streams at (its fastest continuous one)
   std::string _chip;
 
   // bank queue
@@ -332,6 +351,8 @@ private:
   // far, so the count can grow while the scan runs). Atomic: read there while the DSP thread moves it on, and set
   // back to the start by scan() for the status to show until that thread takes the new scan up.
   std::atomic<size_t> _step{0}, _plan_n{0};
+  std::vector<NarrowStep> _nsteps;       // a narrow scan's steps so far
+  std::vector<std::pair<double, float>> _npower;  // a narrow sweep's pass so far: each step's centre and power (dB)
   std::vector<Hump> _humps;  // this step's candidates (from the first kPsdSpan of the capture)
   StepAnalysers _analysers;  // what each sweep step's capture is measured for (sweep.h)
   double _resume_hz = 0;

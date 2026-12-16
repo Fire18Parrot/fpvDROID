@@ -116,6 +116,11 @@ public:
   // The debug switch (KP_APP_GAIN): off, a gain left to the app goes to the chip's own gain control instead, as
   // it did before there was this. From the next tune.
   void set_enabled(bool on) { _enabled = on; }
+  // A stream restarts for every change of gain on the chips whose gain is not live (wifi-sdr: an 8822E, a narrow
+  // adapter; Receiver::live_gain): 150 ms of samples, and the picture re-phases. Auto that moves the gain every few
+  // seconds (as it does at 5 MS/s, where the stream's size follows the scene by a factor of ten) is a stutter each
+  // time. Fixed: a watch's gain is kScan's, never moved by the app (a gain by hand still is).
+  void set_fixed(bool on) { _fixed = on; }
   bool automatic() const { return _hand_db.load() < 0; }  // the Gain setting leaves it to the app
   double asked_db() const { return _asked_db.load(); }    // the gain the receiver was last given (for_tune)
 
@@ -166,6 +171,7 @@ private:
   bool ours() const { return automatic() && _enabled.load(); }
 
   std::atomic<double> _hand_db{-1};        // set_by_hand()
+  std::atomic<bool> _fixed{false};         // set_fixed()
   std::atomic<bool> _enabled{true};        // set_enabled()
   std::atomic<double> _asked_db{kScan};    // for_tune()
   AnalogGain _rule;      // the pick for the carrier being watched,

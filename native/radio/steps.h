@@ -22,7 +22,7 @@ public:
   static constexpr int kRestarts = 8;
 
   // A plan from its first step, each step's capture `need` samples to begin with (plan: at least one step).
-  void start(std::vector<double> plan, size_t need);
+  void start(std::vector<double> plan, size_t need, int settle = kSettleBanks);
   // On to the next step. False: that was the last. Either way the capture stays the last step's (iq(), centre_hz())
   // until the next step's first bank.
   bool next();
@@ -46,6 +46,7 @@ private:
   std::vector<double> _plan;
   size_t _at = 0;
   size_t _first_need = 0, _need = 0;
+  int _settle_banks = kSettleBanks;  // start(): the banks let go by after a retune
   int _settle = -1;  // banks still to let go by; < 0: the step's first bank is still to come
   int _restarts = 0;
   uint64_t _last_seq = 0;

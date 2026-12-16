@@ -144,6 +144,9 @@ public:
   // taken out at 40 MS/s (bw40_passband_db). A bin already seen in the last few seconds is averaged with the new
   // value, so a burst of Wi-Fi does not flicker.
   void add(const std::vector<float> &smoothed, double fs, double centre_hz, double use_hz, int64_t now_ms);
+  // One level for all of lo..hi = centre +- use_hz (dB over the floor): the narrow adapter's step, which reads the whole of
+  // the passband folded into one power and has no spectrum. Averaged with what was there as add() does.
+  void add_level(double centre_hz, double use_hz, float db, int64_t now_ms);
   // Bins in lo..hi last seen before older_than_ms are forgotten.
   void forget(double lo_hz, double hi_hz, int64_t older_than_ms) { _bins.forget(lo_hz, hi_hz, older_than_ms); }
   // lo..hi on the grid (first bin at *first_hz): dB over the floor, kNone where nothing has been seen. A gap of up

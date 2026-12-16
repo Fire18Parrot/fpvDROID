@@ -18,7 +18,7 @@ GainControl::Setting GainControl::for_tune(bool watching) {
   const double hand = _hand_db.load();
   Setting s;
   s.chip = hand < 0 && !_enabled.load();
-  s.db = hand >= 0 ? hand : watching ? picked_db() : kScan;
+  s.db = hand >= 0 ? hand : watching && !_fixed ? picked_db() : kScan;
   _asked_db = s.db;
   return s;
 }
@@ -35,6 +35,11 @@ void GainControl::hold_for(double fs, double shift_hz) {
 bool GainControl::watch(const BankSeen &s, const LevelReading::Looked &a, const LevelReading::Looked *b,
                         int64_t t_ms) {
   _bank_db = _stamps.of(s.stamp, s.gen, asked_db());
+  if (_fixed) {  // read for the status, never moved
+    _level.add(a, b, t_ms);
+    if (const auto r = _level.reading(t_ms)) _size = r->size;
+    return false;
+  }
   hold_for(s.fs, s.shift_hz);
   const bool ours = this->ours();
   // held: kTop at once, from whatever rung the carrier had

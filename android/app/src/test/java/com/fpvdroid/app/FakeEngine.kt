@@ -22,7 +22,33 @@ import kotlin.math.abs
  * Called from the main thread (status, settings, tuning) and from UsbLink's worker (usb3Switch, open, close): every
  * method is synchronized, except that a held [open] waits outside the lock.
  */
-class FakeEngine : Engine {
+class FakeEngine : Engine, Recorder {
+    // ------------------------------------------------------------------------------------- the DVR's side
+    // (in one fake with the radio's: the radio's calls that send the picture elsewhere end the clip, as the native
+    // side does)
+    var clipDone: ((String) -> Unit)? = null
+    @Volatile var clipStopped = false
+    var screenGeneration = 1L
+    override fun pictureGeneration() = screenGeneration
+    var clipWide = false
+    var clipBitrate = 0
+    override fun formats() = DvrFormat.all
+        .associateWith { listOf(DvrEncoder("test", 1_000_000..25_000_000, "video/hevc")) }
+    var clips = DvrClips(0, 0, 0)
+    override fun clips() = clips
+    override fun start(std: AnalogStd, wide: Boolean, bitrate: DvrBitrate, done: (String) -> Unit): Clip {
+        clipWide = wide
+        clipBitrate = DvrEncoders.candidates(formats(), std, wide, bitrate).first().bitrate
+        clipStopped = false
+        clipDone = done
+        return object : Clip {
+            override fun stop() = endClip()
+            override val stopping get() = clipStopped
+        }
+    }
+    private fun endClip() {
+        if (clipDone != null) clipStopped = true
+    }
     data class Call(val name: String, val args: List<Any?>) {
         override fun toString() = "$name(${args.joinToString()})"
     }
@@ -171,7 +197,7 @@ class FakeEngine : Engine {
         return switchResults.removeFirstOrNull() ?: switchResult
     }
 
-    override fun open(fd: Int): String {
+    override fun open(fd: Int, pid: Int): String {
         synchronized(this) { insideOpen++; rec("open", fd) }
         try {
             gate?.let { check(it.await(10, TimeUnit.SECONDS)) { "FakeEngine.open was held and never released" } }
@@ -194,6 +220,7 @@ class FakeEngine : Engine {
 
     @Synchronized override fun close() {
         rec("close")
+        endClip()
         isOpen = false
         mode = "idle"
     }
@@ -203,6 +230,7 @@ class FakeEngine : Engine {
     // (as analog, recorded as before; HDZero with "hdzero" after the rest)
     @Synchronized override fun scan(preferHz: Double, hdzero: Boolean) {
         if (hdzero) rec("scan", preferHz, "hdzero") else rec("scan", preferHz)
+        endClip()
         if (!isOpen) return
         resumeHz = if (preferHz > 0) preferHz else if (mode == "watch") watchHz else 0.0
         resumeHdz = if (preferHz > 0) hdzero else watchHdz
@@ -211,6 +239,7 @@ class FakeEngine : Engine {
 
     @Synchronized override fun watch(hz: Double, fresh: Boolean, hdzero: Boolean) {
         if (hdzero) rec("watch", hz, fresh, "hdzero") else rec("watch", hz, fresh)
+        if (fresh || hdzero) endClip()
         if (!isOpen) return
         watchHz = hz
         watchHdz = hdzero
@@ -219,6 +248,7 @@ class FakeEngine : Engine {
 
     @Synchronized override fun idle() {
         rec("idle")
+        endClip()
         if (isOpen) mode = "idle"
     }
 
@@ -235,6 +265,7 @@ class FakeEngine : Engine {
 
     @Synchronized override fun sweep(loHz: Double, hiHz: Double) {
         rec("sweep", loHz, hiHz)
+        endClip()
         if (!isOpen) return
         sweeps = 0
         mode = "sweep"
@@ -281,6 +312,7 @@ class FakeEngine : Engine {
 
     @Synchronized override fun streamTest(rateSel: Int, seconds: Double) {
         rec("streamTest", rateSel, seconds)
+        endClip()
         if (isOpen) mode = "test"
     }
 
@@ -308,8 +340,15 @@ class FakeEngine : Engine {
         return (offset != on).also { offset = on }
     }
 
-    @Synchronized override fun setPicture(comb: Boolean, smoothLines: Boolean, strips: Boolean) =
-        rec("setPicture", comb, smoothLines, strips)
+    private var tuneOff = 0.0
+
+    @Synchronized override fun setTuneOffset(hz: Double): Boolean {
+        if (hz != 0.0) rec("setTuneOffset", hz)  // (recorded when used, as the black and white picture is)
+        return (tuneOff != hz).also { tuneOff = hz }
+    }
+
+    @Synchronized override fun setPicture(comb: Boolean, smoothLines: Boolean, strips: Boolean, grey: Boolean) =
+        if (grey) rec("setPicture", comb, smoothLines, strips, grey) else rec("setPicture", comb, smoothLines, strips)
 
     // HDZero's OSD is kept apart from the calls: the switch is sent again with every picture setting, and the font
     // comes from a thread of its own at launch

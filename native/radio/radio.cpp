@@ -112,6 +112,7 @@ void Radio::open(int fd, int pid) {
     _superspeed = caps.superspeed;
     _narrow = narrow;
     _narrow_rate = s.rate_sel;
+    _gain.set_fixed(narrow);
     _chip = caps.chip;
     _gain_max = caps.gain_max;
     _paths = narrow ? 1 : caps.paths;
